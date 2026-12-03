@@ -1,0 +1,34 @@
+name: Visual check comment
+description: >
+  The sticky pull request comment of visual-check.yml: a "rendering" line when the check starts (the previous
+  report stays below it), then the report, the committed-baselines hint and the PR's visual expectations.
+
+inputs:
+  mode:
+    description: "`start` (before rendering) or `report` (after)."
+    required: true
+  report-path:
+    description: "report: the folder holding summary.md and summary.json."
+    required: false
+    default: ''
+  baselines-hint:
+    description: "report: add the committed-baselines hint (`true` / `false`)."
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Comment
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        REPORT_PATH: ${{ inputs.report-path }}
+        BASELINES_HINT: ${{ inputs.baselines-hint }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_BODY: ${{ github.event.pull_request.body }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/comment.sh"
