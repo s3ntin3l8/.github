@@ -86,8 +86,8 @@ on:
 
 jobs:
   # Feedback only, and outside the one-refresh-at-a-time group below, so a `/refresh-screenshots` comment is
-  # acknowledged (👀 and a status comment saying when the rolling PR was last rendered, and whether this run waits
-  # behind another refresh) the moment it is made, not when the queue reaches it. The action never fails the job.
+  # acknowledged (👀 and a status comment per refresh saying when the rolling PR was last rendered, and whether it
+  # waits behind another refresh) the moment it is made, not when the queue reaches it. The action never fails the job.
   ack:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -380,9 +380,10 @@ jobs:
             echo "::warning::no held pull_request run appeared for $SHA; if checks never start, approve them by hand."
           fi
 
-  # Feedback only: records every finished run on the open rolling PR (when and from which commit it was last rendered
-  # or checked, also when nothing changed) and, for a `/refresh-screenshots` comment, finishes the status line and
-  # reacts. Runs whatever the refresh's result, including a run cancelled while it waited in the queue. Never fails.
+  # Feedback only: records every completed run on the open rolling PR (when and from which commit it was last rendered
+  # or checked, also when nothing changed; a failed or dropped one as an unfinished attempt) and, for a `/refresh-screenshots` comment, finishes the status line and
+  # reacts. Runs whatever the refresh job's result, including a refresh dropped from the queue (a run cancelled by hand
+  # as a whole cancels this job too). Never fails.
   report:
     needs: [ack, refresh]
     if: ${{ always() }}

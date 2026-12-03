@@ -21,6 +21,7 @@ LABEL=${LABEL:-}
 [ -n "$LABEL" ] || LABEL=${BRANCH#bot/}
 NOW=${NOW:-$(date -u +'%Y-%m-%d %H:%M UTC')}
 LAST_MARK='<!-- visual-refresh:last -->'
+FAIL_MARK='<!-- visual-refresh:failed -->'
 
 say() { echo "visual-refresh-status: $*"; }
 
@@ -43,22 +44,17 @@ last_line() {
     | sed -e "s|$LAST_MARK||" -e 's/^_//' -e 's/_$//'
 }
 
-# Upserts this job's line in the status comment for COMMENT_ID on PR_NUMBER (created on first use).
+# Sets this refresh's status comment for COMMENT_ID on PR_NUMBER (created on first use). One comment per LABEL, not
+# one shared by every refresh a caller chains: a shared comment needs read-modify-write, and two refreshes that start
+# together would both find no comment and both create one (or overwrite each other's line).
 status_line() {
-  local text=$1 mark="<!-- visual-refresh-status:$COMMENT_ID -->" line_mark="<!-- vr:$LABEL -->" id body
+  local text=$1 id body
   [ -n "${COMMENT_ID:-}" ] && [ -n "${PR_NUMBER:-}" ] || return 0
+  local mark="<!-- visual-refresh-status:$COMMENT_ID:$LABEL -->"
   id=$(gh api "repos/$REPO/issues/$PR_NUMBER/comments" --paginate \
         --jq ".[] | select(.body | contains(\"$mark\")) | .id" 2>/dev/null | head -n 1)
-  if [ -n "$id" ]; then
-    body=$(gh api "repos/$REPO/issues/comments/$id" --jq .body 2>/dev/null) || { say "could not read comment $id"; return 0; }
-  else
-    body="$mark
-**/refresh-screenshots** by @${ACTOR:-someone} · [run]($RUN_URL)
-"
-  fi
-  body=$(printf '%s\n' "$body" | grep -v -F -- "$line_mark")
-  body="$body
-$line_mark- **$LABEL**: $text"
+  body="$mark
+**/refresh-screenshots** · **$LABEL** (by @${ACTOR:-someone}, [run]($RUN_URL)): $text"
   if [ -n "$id" ]; then
     gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" --silent || say "could not update comment $id"
   else
@@ -66,15 +62,22 @@ $line_mark- **$LABEL**: $text"
   fi
 }
 
-# Other runs of this same workflow that are running or queued (this run excluded): what a new run waits behind.
+# What this refresh will wait behind in the one-refresh-at-a-time group: a refresh job already running in this same
+# run (a caller that runs two refreshes side by side; this run's own refresh has not started, it needs `ack`), or
+# another run of this workflow that is running or queued.
 waiting_behind() {
   local wf
-  wf=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .workflow_id 2>/dev/null) || return 0
-  [ -n "$wf" ] || return 0
-  for s in in_progress queued; do
-    gh api "repos/$REPO/actions/workflows/$wf/runs?status=$s&per_page=20" \
-      --jq ".workflow_runs[] | select(.id != $RUN_ID) | .html_url" 2>/dev/null
-  done | head -n 1
+  {
+    gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" \
+      --jq '.jobs[] | select(.status == "in_progress" and (.name == "refresh" or (.name | endswith("/ refresh")))) | .html_url' 2>/dev/null
+    wf=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .workflow_id 2>/dev/null)
+    if [ -n "$wf" ]; then
+      for s in in_progress queued; do
+        gh api "repos/$REPO/actions/workflows/$wf/runs?status=$s&per_page=20" \
+          --jq ".workflow_runs[] | select(.id != $RUN_ID) | .html_url" 2>/dev/null
+      done
+    fi
+  } | head -n 1
 }
 
 writer() {
@@ -94,7 +97,7 @@ ack() {
   pr=$(rolling_pr)
   last=$(last_line "$pr")
   behind=$(waiting_behind)
-  if [ -n "$behind" ]; then text="⏳ queued behind [another refresh]($behind)"; else text="⏳ running"; fi
+  if [ -n "$behind" ]; then text="⏳ queued behind [another refresh]($behind)"; else text="⏳ started"; fi
   if [ -n "$last" ]; then
     text="$text. Before this run: #$pr — $last"
   elif [ -n "$pr" ]; then
@@ -105,19 +108,30 @@ ack() {
   status_line "$text"
 }
 
+# Records a run on the open rolling PR's body. A successful run replaces the last-refresh line and clears any
+# failure line; a failed or cancelled one adds (or replaces) a failure line and keeps the last successful check, so
+# the PR says both when it was last known good and that a later attempt did not finish.
 record_on_pr() {
-  local pr=$1 line=$2 body
+  local pr=$1 kind=$2 line=$3 body
   [ -n "$pr" ] || return 0
   body=$(gh pr view "$pr" --repo "$REPO" --json body --jq .body 2>/dev/null) || { say "could not read #$pr"; return 0; }
-  body=$(printf '%s\n' "$body" | grep -v -F -- "$LAST_MARK")
-  body="$body
+  if [ "$kind" = ok ]; then
+    body=$(printf '%s\n' "$body" | grep -v -F -e "$LAST_MARK" -e "$FAIL_MARK")
+    body="$body
 
 ${LAST_MARK}_${line}_"
+  else
+    body=$(printf '%s\n' "$body" | grep -v -F -- "$FAIL_MARK")
+    body="$body
+${FAIL_MARK}_${line}_"
+  fi
   gh pr edit "$pr" --repo "$REPO" --body "$body" >/dev/null || say "could not update #$pr"
 }
 
 report() {
   local base=${BASE_SHA:-} pr=${PR:-} text="" body_line="" emoji=""
+  # A refused `/refresh-screenshots` already got its reply from the refresh job; it is no refresh attempt.
+  if [ "${ALLOWED:-true}" != true ]; then say "refused command: nothing to report"; return 0; fi
   local short=${base:0:7}
   [ -n "$pr" ] || pr=$(rolling_pr)
   local from="from \`$BASE_BRANCH\` @ $short"
@@ -142,11 +156,14 @@ report() {
           text="✅ \`$BASE_BRANCH\` is already current ($why, $from); no PR needed"
         fi
       fi
-      [ -z "$body_line" ] || record_on_pr "$pr" "$body_line"
+      [ -z "$body_line" ] || record_on_pr "$pr" ok "$body_line"
       ;;
     cancelled)
       emoji=confused
-      text="⚠️ cancelled (stopped, or dropped from the refresh queue). Comment again to retry."
+      # What `report` can observe: the refresh job alone was cancelled, typically dropped from the queue. A whole
+      # run cancelled by hand cancels this job too, so it reports nothing and the acknowledgement stays as it was.
+      text="⚠️ the refresh was cancelled before it finished (e.g. dropped from the refresh queue). Comment again to retry."
+      record_on_pr "$pr" failed "Last attempt: $NOW, cancelled before it finished ([run]($RUN_URL)); the line above is the last completed check."
       ;;
     skipped)
       emoji=""
@@ -155,10 +172,11 @@ report() {
     *)
       emoji=confused
       text="❌ failed: see the [run]($RUN_URL)"
+      record_on_pr "$pr" failed "Last attempt: $NOW, failed ([run]($RUN_URL)); the line above is the last completed check."
       ;;
   esac
   say "$LABEL: $text"
-  if [ "${EVENT_NAME:-}" = issue_comment ] && [ "${ALLOWED:-true}" = true ]; then
+  if [ "${EVENT_NAME:-}" = issue_comment ]; then
     status_line "$text"
     [ -z "$emoji" ] || react "$emoji"
   fi
