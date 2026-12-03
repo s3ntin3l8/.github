@@ -1,0 +1,81 @@
+name: Visual refresh status
+description: >
+  Reports on a visual-refresh.yml run: the 👀 acknowledgement and status comment for a `/refresh-screenshots`
+  comment, and the last-refresh line on the rolling PR. Reports only, never fails: every error is logged and
+  swallowed (status.sh always exits 0).
+
+inputs:
+  mode:
+    description: "`ack` (start of a run) or `report` (after the refresh job)."
+    required: true
+  label:
+    description: Name of this refresh in the status comment (empty = the branch without `bot/`).
+    required: false
+    default: ''
+  branch:
+    description: The rolling branch (visual-refresh.yml's `branch` input).
+    required: true
+  max-diff-pixels:
+    required: false
+    default: ''
+  result:
+    description: "report: needs.refresh.result."
+    required: false
+    default: ''
+  allowed:
+    description: "report: the ack step's `allowed` output."
+    required: false
+    default: 'true'
+  base-sha:
+    required: false
+    default: ''
+  refresh:
+    required: false
+    default: ''
+  compare-outcome:
+    required: false
+    default: ''
+  pushed:
+    required: false
+    default: ''
+  beyond:
+    required: false
+    default: ''
+  pr:
+    required: false
+    default: ''
+
+outputs:
+  allowed:
+    description: "ack: false when a comment's author has no write access (the refresh will refuse it)."
+    value: ${{ steps.status.outputs.allowed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Report
+      id: status
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        LABEL: ${{ inputs.label }}
+        BRANCH: ${{ inputs.branch }}
+        MAX_DIFF_PIXELS: ${{ inputs.max-diff-pixels }}
+        RESULT: ${{ inputs.result }}
+        ALLOWED: ${{ inputs.allowed }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        REFRESH: ${{ inputs.refresh }}
+        CMP_OUTCOME: ${{ inputs.compare-outcome }}
+        PUSHED: ${{ inputs.pushed }}
+        BEYOND: ${{ inputs.beyond }}
+        PR: ${{ inputs.pr }}
+        EVENT_NAME: ${{ github.event_name }}
+        COMMENT_ID: ${{ github.event.comment.id }}
+        PR_NUMBER: ${{ github.event.issue.number }}
+        ACTOR: ${{ github.event.comment.user.login }}
+        REPO: ${{ github.repository }}
+        RUN_ID: ${{ github.run_id }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/status.sh"

@@ -10,6 +10,7 @@ on:
       - main
     paths:
       - .github/workflows/**
+      - .github/actions/**
       # What hermes-harness runs and greps: a post-merge break in these would otherwise
       # go unnoticed until the next PR.
       - scripts/**
@@ -77,3 +78,8 @@ jobs:
       # Same PyYAML venv; it needs no network (docker and cosign are faked).
       - name: Run the docker-publish merge harness
         run: PATH="$RUNNER_TEMP/venv/bin:$PATH" bash scripts/test-docker-publish-merge.sh
+      # visual-refresh's feedback (the `/refresh-screenshots` acknowledgement, status comment and the rolling PR's
+      # last-refresh line) against a fake gh. The comment path cannot be canaried from a consumer branch
+      # (`issue_comment` runs the consumer's default-branch caller), so this is its only gate before @main.
+      - name: Run the visual-refresh status harness
+        run: bash scripts/test-visual-refresh-status.sh

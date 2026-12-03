@@ -76,16 +76,54 @@ on:
         required: false
         type: number
         default: 45
-
-# One refresh at a time per repo: two runs would force-push the same branch over each other.
-concurrency:
-  group: visual-refresh-${{ github.repository }}
-  cancel-in-progress: false
+      status-label:
+        description: >-
+          Name of this refresh in the `/refresh-screenshots` status comment, e.g. `Screenshots` or `Baselines` when a
+          caller chains two refreshes. Empty (the default) uses the branch name without `bot/`.
+        required: false
+        type: string
+        default: ''
 
 jobs:
+  # Feedback only, and outside the one-refresh-at-a-time group below, so a `/refresh-screenshots` comment is
+  # acknowledged (👀 and a status comment per refresh saying when the rolling PR was last rendered, and whether it
+  # waits behind another refresh) the moment it is made, not when the queue reaches it. The action never fails the job.
+  ack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # find the refresh this run waits behind
+      pull-requests: write # react to the comment, post the status comment
+    outputs:
+      allowed: ${{ steps.ack.outputs.allowed }}
+    steps:
+      - name: Acknowledge
+        id: ack
+        continue-on-error: true
+        uses: s3ntin3l8/.github/.github/actions/visual-refresh-status@main
+        with:
+          mode: ack
+          label: ${{ inputs.status-label }}
+          branch: ${{ inputs.branch }}
+
   refresh:
+    needs: ack
+    # `!cancelled()`: a failed acknowledgement must never stop a refresh.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    # One refresh at a time per repo: two runs would force-push the same branch over each other. On this job, not the
+    # workflow, so `ack` and `report` are never held behind another run's refresh.
+    concurrency:
+      group: visual-refresh-${{ github.repository }}
+      cancel-in-progress: false
+    outputs:
+      base-sha: ${{ steps.base.outputs.sha }}
+      refresh: ${{ steps.compare.outputs.refresh }}
+      compare-outcome: ${{ steps.compare.outputs.outcome }}
+      beyond: ${{ steps.compare.outputs.beyond }}
+      pushed: ${{ steps.push.outputs.pushed }}
+      pr: ${{ steps.pr.outputs.number }}
     permissions:
       contents: write # push the rolling branch
       pull-requests: write # open or update the PR
@@ -144,6 +182,10 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
+      - name: Record the commit being rendered
+        id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Set up Python
         if: ${{ inputs.python-version != '' }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -185,6 +227,7 @@ jobs:
           if [ -z "$(git status --porcelain -- "${existing[@]}")" ]; then
             echo "Nothing changed on disk."
             echo "refresh=false" >> "$GITHUB_OUTPUT"
+            echo "outcome=unchanged" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           image=$(awk 'toupper($1) == "FROM" { print $2; exit }' "$DOCKERFILE")
@@ -252,6 +295,7 @@ jobs:
           if [ "$BEYOND" -eq 0 ]; then
             echo "Only jitter-level differences: not worth a PR."
             echo "refresh=false" >> "$GITHUB_OUTPUT"
+            echo "outcome=jitter" >> "$GITHUB_OUTPUT"
           else
             echo "refresh=true" >> "$GITHUB_OUTPUT"
             echo "beyond=$BEYOND" >> "$GITHUB_OUTPUT"
@@ -280,6 +324,7 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Open or update the pull request
+        id: pr
         if: ${{ steps.compare.outputs.refresh == 'true' }}
         env:
           BEYOND: ${{ steps.compare.outputs.beyond }}
@@ -304,8 +349,11 @@ jobs:
             gh pr edit "$number" --repo "$REPO" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
             echo "Updated #$number."
           else
-            gh pr create --repo "$REPO" --head "$BRANCH" --base "$BASE_BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+            url=$(gh pr create --repo "$REPO" --head "$BRANCH" --base "$BASE_BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md")
+            echo "$url"
+            number=${url##*/}
           fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
 
       - name: Approve the pull_request runs held for the pushed commit
         if: ${{ steps.push.outputs.pushed == 'true' }}
@@ -331,3 +379,32 @@ jobs:
           if [ "$approved" -eq 0 ]; then
             echo "::warning::no held pull_request run appeared for $SHA; if checks never start, approve them by hand."
           fi
+
+  # Feedback only: records every completed run on the open rolling PR (when and from which commit it was last rendered
+  # or checked, also when nothing changed; a failed or dropped one as an unfinished attempt) and, for a `/refresh-screenshots` comment, finishes the status line and
+  # reacts. Runs whatever the refresh job's result, including a refresh dropped from the queue (a run cancelled by hand
+  # as a whole cancels this job too). Never fails.
+  report:
+    needs: [ack, refresh]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write # edit the rolling PR's last-refresh line, the status comment and its reactions
+    steps:
+      - name: Report
+        continue-on-error: true
+        uses: s3ntin3l8/.github/.github/actions/visual-refresh-status@main
+        with:
+          mode: report
+          label: ${{ inputs.status-label }}
+          branch: ${{ inputs.branch }}
+          max-diff-pixels: ${{ inputs.max-diff-pixels }}
+          result: ${{ needs.refresh.result }}
+          allowed: ${{ needs.ack.outputs.allowed || 'true' }}
+          base-sha: ${{ needs.refresh.outputs.base-sha }}
+          refresh: ${{ needs.refresh.outputs.refresh }}
+          compare-outcome: ${{ needs.refresh.outputs.compare-outcome }}
+          pushed: ${{ needs.refresh.outputs.pushed }}
+          beyond: ${{ needs.refresh.outputs.beyond }}
+          pr: ${{ needs.refresh.outputs.pr }}
