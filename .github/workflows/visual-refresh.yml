@@ -181,7 +181,7 @@ jobs:
             admin|maintain|write) ;;
             *)
               echo "::error::$reason Not refreshing."
-              gh pr comment "$PR_NUMBER" --repo "$REPO" --body "**$COMMAND** was not run: $reason" || true
+              gh pr comment "$PR_NUMBER" --repo "$REPO" --body "**${COMMAND:-/refresh-screenshots}** was not run: $reason" || true
               exit 1
               ;;
           esac
@@ -230,10 +230,11 @@ jobs:
           set -euo pipefail
           read -ra targets <<< "$TARGET"
           for t in "${targets[@]}"; do
-            [[ "$t" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "::error::'$t' in the 'target' input is not a make target name."; exit 1; }
+            # A leading `-` would reach make as an option (`-j8`, `-f x`), not a target.
+            [[ "$t" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || { echo "::error::'$t' in the 'target' input is not a make target name."; exit 1; }
           done
           [ "${#targets[@]}" -gt 0 ] || { echo "::error::the 'target' input is empty."; exit 1; }
-          make "${targets[@]}"
+          make -- "${targets[@]}"
 
       - name: Compare old and new images
         id: compare
@@ -372,7 +373,11 @@ jobs:
             for p in $IMAGE_PATHS; do
               grep -q -F -- "| \`${p%/}/" "$RUNNER_TEMP/rows.md" && sections+=("${p%/}")
             done
-            if [ "${#sections[@]}" -gt 1 ]; then
+            # Every row must land in a section, or the table would list fewer files than the count above says
+            # (a `paths` entry that is a file, not a folder): otherwise one table, as before.
+            covered=0
+            for p in "${sections[@]}"; do covered=$((covered + $(grep -c -F -- "| \`$p/" "$RUNNER_TEMP/rows.md"))); done
+            if [ "${#sections[@]}" -gt 1 ] && [ "$covered" -eq "$(grep -c . "$RUNNER_TEMP/rows.md")" ]; then
               for p in "${sections[@]}"; do
                 echo "#### \`$p\`"
                 echo

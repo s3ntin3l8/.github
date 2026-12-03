@@ -157,12 +157,12 @@ run MODE=report LABEL=Baselines "${comment_env[@]}" RESULT=success REFRESH=false
 check "race: two comments, one per refresh" bash -c "[ \$(ls '$STATE/comments' | wc -l) = 2 ]"
 check "race: no acknowledgement left behind" hasnt comment "⏳"
 
-# A sibling refresh of the same run is already running: this one waits behind it in the concurrency group.
 # A caller with its own command name sees it in the status comment.
 fresh command
 run MODE=ack LABEL=Visuals COMMAND=/refresh-visuals "${comment_env[@]}"
 check "command: named in the status comment" has comment "**/refresh-visuals** · **Visuals**"
 
+# A sibling refresh of the same run is already running: this one waits behind it in the concurrency group.
 fresh sibling
 echo "https://x/runs/5/job/9" > "$STATE/jobs"
 run MODE=ack LABEL=Baselines "${comment_env[@]}"
