@@ -8,6 +8,10 @@ inputs:
   mode:
     description: "`ack` (start of a run) or `report` (after the refresh job)."
     required: true
+  command:
+    description: The comment command, as named in the status comment.
+    required: false
+    default: '/refresh-screenshots'
   label:
     description: Name of this refresh in the status comment (empty = the branch without `bot/`).
     required: false
@@ -58,6 +62,7 @@ runs:
       shell: bash
       env:
         MODE: ${{ inputs.mode }}
+        COMMAND: ${{ inputs.command }}
         LABEL: ${{ inputs.label }}
         BRANCH: ${{ inputs.branch }}
         MAX_DIFF_PIXELS: ${{ inputs.max-diff-pixels }}
