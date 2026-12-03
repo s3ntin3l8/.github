@@ -223,6 +223,15 @@ touch "$STATE/closes-denied"
 run MODE=report
 check "unreadable closing refs: said" has "could not read the issues this PR closes"
 
+fresh expect-one-unreadable
+summary_json "$ENTRIES"
+printf 'Closes #11 and #12\n' > "$STATE/pr_body"
+printf '11\n12\n' > "$STATE/closes"
+printf '<!-- visual-expect: cards -->\n' > "$STATE/issue-12"
+run MODE=report
+check "one issue unreadable, another read: compared" has "Changed as expected: \`cards\`"
+check "one issue unreadable, another read: still said" has "could not read #11"
+
 fresh start-read-fails
 printf '<!-- visual-kit:check -->\n## Visual check\n\nKeep me.\n' > "$STATE/comments/304.github-actions[bot]"
 touch "$STATE/read-denied"

@@ -86,6 +86,9 @@ expected_marker() {
   return 0
 }
 
+# shellcheck disable=SC2016 # literal backticks
+unread_line() { printf '_Visual expectations: could not read %s (a private repository needs `issues: read` for this job)._\n' "$UNREAD"; }
+
 # What changed against the stated `<!-- visual-expect: ... -->`: empty when nobody stated any.
 expectations() {
   local summary=$1 line names changed all found source
@@ -95,8 +98,7 @@ expectations() {
   expected_marker > "$tmp"
   found=$(cat "$tmp"); rm -f "$tmp"
   if [ -z "$found" ]; then
-    # shellcheck disable=SC2016 # literal backticks
-    [ -z "$UNREAD" ] || printf '_Visual expectations: could not read %s (a private repository needs `issues: read` for this job)._\n' "$UNREAD"
+    [ -z "$UNREAD" ] || unread_line
     return 0
   fi
   source=${found%%$'\t'*}
@@ -121,6 +123,8 @@ expectations() {
   # shellcheck disable=SC2016 # literal backticks
   [ -z "$missing" ] || printf -- '- ⚠️ **Expected, but not rendered:** %s. No such scene in this check (a typo, or it needs a scene in `visual/scenes.json`).\n' "$missing"
   if [ -z "$expected$unexpected$unchanged$missing" ]; then printf -- '- ✅ Nothing changed, as expected.\n'; fi
+  # An unreadable issue next to a readable one: the comparison above may be against the wrong spec.
+  if [ -n "$UNREAD" ]; then printf '\n'; unread_line; fi
 }
 
 report() {
