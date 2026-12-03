@@ -43,6 +43,9 @@ case "$joined" in
     id=$((500 + $(find "$STATE/comments" -type f | wc -l)))
     val body > "$STATE/comments/$id.github-actions[bot]"; log "create $id" ;;
   "pr view "*"--json body"*) [ -e "$STATE/pr_body" ] && cat "$STATE/pr_body" || exit 1 ;;
+  "pr view "*"--json closingIssuesReferences"*) cat "$STATE/closes" 2>/dev/null ;;
+  "issue view "*"--json body"*)
+    n=$(printf '%s' "$joined" | sed -n 's/^issue view \([0-9]*\) .*/\1/p'); cat "$STATE/issue-$n" 2>/dev/null || exit 1 ;;
   *) log "UNEXPECTED gh $joined"; exit 1 ;;
 esac
 GH
@@ -165,7 +168,7 @@ summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"sam
 printf '<!-- visual-expect: none -->\n' > "$STATE/pr_body"
 run MODE=report
 check "expect none, nothing changed" has "- ✅ Nothing changed, as expected."
-check "expect none: says so" has "The PR expects no visual change."
+check "expect none: says so" has "No visual change is expected."
 
 fresh expect-absent
 summary_json "$ENTRIES"
@@ -187,6 +190,20 @@ summary_json "$ENTRIES"
 # No live body (gh pr view fails): the event's body is used.
 run MODE=report PR_BODY='<!-- visual-expect: jobs -->'
 check "fallback body: used" has "Changed as expected: \`jobs\`"
+
+fresh expect-from-issue
+summary_json "$ENTRIES"
+printf 'Closes #12\n' > "$STATE/pr_body"
+printf '11\n12\n' > "$STATE/closes"
+printf 'No marker in this one.\n' > "$STATE/issue-11"
+printf '## Visual expectations\n<!-- visual-expect: cards -->\n' > "$STATE/issue-12"
+run MODE=report
+check "issue: the spec's expectations are used" has "### Against the visual expectations of #12"
+check "issue: and applied" has "Changed as expected: \`cards\`"
+# The PR body wins over the issue.
+printf '<!-- visual-expect: jobs -->\nCloses #12\n' > "$STATE/pr_body"
+run MODE=report
+check "PR body wins over the issue" has "### Against the visual expectations of the PR"
 
 echo "visual-check-comment: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

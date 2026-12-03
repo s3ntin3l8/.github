@@ -5,8 +5,8 @@
 #   MODE=start   before rendering: say the check is running, for which commit, since when, with the run link. An
 #                earlier report stays below that line (marked as the previous push's), so the PR never loses it.
 #   MODE=report  after rendering: replace the comment with the report (summary.md), the baselines hint and, when the
-#                PR body states which scenes it means to change (`<!-- visual-expect: a, b -->`), what changed against
-#                that statement.
+#                PR body, or an issue the PR closes, states which scenes it means to change
+#                (`<!-- visual-expect: a, b -->`), what changed against that statement.
 #
 # Environment (from the workflow, never interpolated into a script):
 #   MODE, REPO, PR, GH_TOKEN, RUN_URL, HEAD_SHA, REPORT_PATH, BASELINES_HINT (true|false), PR_BODY
@@ -54,10 +54,29 @@ start() {
 # The scene a summary.json entry belongs to: `.scene` (visual-kit 0.5+) or the check profile's `scene.vp.scheme.png`.
 SCENE='(.scene // (.file | sub("\\.[^.]+\\.[^.]+\\.png$"; "")))'
 
-# What changed against the PR body's `<!-- visual-expect: ... -->`: empty when the body states nothing.
+# The first `<!-- visual-expect: ... -->` in a text, empty when there is none.
+marker() { printf '%s\n' "$1" | tr -d '\r' | grep -o -m1 -E '<!--[[:space:]]*visual-expect:[^>]*-->'; }
+
+# Where the expectations come from: the PR body, else the issues the PR closes (the spec an agent worked from:
+# a Task Master worker cannot edit the PR body). Prints "source<TAB>marker", nothing when no one stated any.
+expected_marker() {
+  local line issue body
+  if line=$(marker "${PR_BODY:-}"); then printf 'the PR\t%s\n' "$line"; return 0; fi
+  for issue in $(gh pr view "$PR" --repo "$REPO" --json closingIssuesReferences --jq '.closingIssuesReferences[].number' 2>/dev/null); do
+    [[ "$issue" =~ ^[0-9]+$ ]] || continue
+    body=$(gh issue view "$issue" --repo "$REPO" --json body --jq .body 2>/dev/null) || continue
+    if line=$(marker "$body"); then printf '#%s\t%s\n' "$issue" "$line"; return 0; fi
+  done
+  return 0
+}
+
+# What changed against the stated `<!-- visual-expect: ... -->`: empty when nobody stated any.
 expectations() {
-  local summary=$1 line names changed all
-  line=$(printf '%s\n' "${PR_BODY:-}" | tr -d '\r' | grep -o -m1 -E '<!--[[:space:]]*visual-expect:[^>]*-->') || return 0
+  local summary=$1 line names changed all found source
+  found=$(expected_marker)
+  [ -n "$found" ] || return 0
+  source=${found%%$'\t'*}
+  line=${found#*$'\t'}
   # Scene names only: anything else in the list is dropped, never passed on.
   names=$(printf '%s' "$line" | sed -E 's/<!--[[:space:]]*visual-expect://; s/-->$//' | tr ',[:space:]' '\n' | grep -E '^[A-Za-z0-9._/-]+$' | sort -u)
   changed=$(jq -r "[.entries[] | select(.result != \"same\") | $SCENE] | unique | .[]" "$summary") || return 0
@@ -70,8 +89,8 @@ expectations() {
   unexpected=$(comm -13 <(printf '%s\n' "$names" | sed '/^$/d') <(printf '%s\n' "$changed" | sed '/^$/d') | sed "$fmt" | paste -sd, - | sed 's/,/, /g')
   unchanged=$(comm -23 <(printf '%s\n' "$names" | sed '/^$/d') <(printf '%s\n' "$changed" | sed '/^$/d') | comm -12 - <(printf '%s\n' "$all" | sed '/^$/d') | sed "$fmt" | paste -sd, - | sed 's/,/, /g')
   missing=$(comm -23 <(printf '%s\n' "$names" | sed '/^$/d') <(printf '%s\n' "$all" | sed '/^$/d') | sed "$fmt" | paste -sd, - | sed 's/,/, /g')
-  printf '### Against the PR'"'"'s visual expectations\n\n'
-  if [ -z "$names" ]; then printf 'The PR expects no visual change.\n\n'; fi
+  printf '### Against the visual expectations of %s\n\n' "$source"
+  if [ -z "$names" ]; then printf 'No visual change is expected.\n\n'; fi
   [ -z "$expected" ] || printf -- '- ✅ Changed as expected: %s\n' "$expected"
   [ -z "$unexpected" ] || printf -- '- ⚠️ **Changed, not expected:** %s. Say why in the PR, or fix it.\n' "$unexpected"
   [ -z "$unchanged" ] || printf -- '- ⚠️ **Expected, but unchanged:** %s. The change does not show there.\n' "$unchanged"
