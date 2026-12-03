@@ -10,7 +10,7 @@
 #                then, for a comment, finish the status line and react 🚀 / 👍 / 😕.
 #
 # Environment (all from the workflow, never interpolated into a template):
-#   MODE, LABEL, BRANCH, REPO, RUN_ID, RUN_URL, BASE_BRANCH, EVENT_NAME, GH_TOKEN
+#   MODE, COMMAND, LABEL, BRANCH, REPO, RUN_ID, RUN_URL, BASE_BRANCH, EVENT_NAME, GH_TOKEN
 #   comment runs: COMMENT_ID, PR_NUMBER, ACTOR
 #   report:       RESULT (needs.refresh.result), BASE_SHA, REFRESH, CMP_OUTCOME, PUSHED, BEYOND, MAX_DIFF_PIXELS, PR,
 #                 ALLOWED (the ack job's output)
@@ -54,7 +54,7 @@ status_line() {
   id=$(gh api "repos/$REPO/issues/$PR_NUMBER/comments" --paginate \
         --jq ".[] | select(.body | contains(\"$mark\")) | .id" 2>/dev/null | head -n 1)
   body="$mark
-**/refresh-screenshots** · **$LABEL** (by @${ACTOR:-someone}, [run]($RUN_URL)): $text"
+**${COMMAND:-/refresh-screenshots}** · **$LABEL** (by @${ACTOR:-someone}, [run]($RUN_URL)): $text"
   if [ -n "$id" ]; then
     gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" --silent || say "could not update comment $id"
   else
