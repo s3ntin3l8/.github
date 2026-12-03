@@ -121,6 +121,11 @@ record_on_pr() {
 
 ${LAST_MARK}_${line}_"
   else
+    # A first attempt that failed has no completed check to point at.
+    local tail="; the line above is the last completed check."
+    if ! printf '%s\n' "$body" | grep -qF -- "$LAST_MARK" && [ "${line%"$tail"}" != "$line" ]; then
+      line="${line%"$tail"}."
+    fi
     body=$(printf '%s\n' "$body" | grep -v -F -- "$FAIL_MARK")
     body="$body
 ${FAIL_MARK}_${line}_"

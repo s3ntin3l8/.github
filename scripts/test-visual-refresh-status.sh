@@ -174,6 +174,8 @@ fresh report-failed
 run MODE=report LABEL=Screenshots "${comment_env[@]}" RESULT=failure ALLOWED=true
 check "failed: links the run" has comment "❌ failed: see the [run](https://x/runs/5)"
 check "failed: recorded on the PR" has pr_body "<!-- visual-refresh:failed -->_Last attempt: 2026-12-03 12:00 UTC, failed"
+# A first attempt has no completed check above it to point at.
+check "failed first: no pointer to a missing line" hasnt pr_body "the line above is the last completed check"
 # The next successful run clears the failure line and records itself.
 run MODE=report LABEL=Screenshots EVENT_NAME=schedule RESULT=success REFRESH=true PUSHED=false PR=718 BASE_SHA=b
 check "success after failure: failure line gone" hasnt pr_body "visual-refresh:failed"
@@ -183,6 +185,7 @@ run MODE=report LABEL=Screenshots EVENT_NAME=schedule RESULT=failure PR=718
 run MODE=report LABEL=Screenshots EVENT_NAME=schedule RESULT=failure PR=718
 check "repeated failure: one failure line" count pr_body "visual-refresh:failed" 1
 check "failure keeps the last check" count pr_body "<!-- visual-refresh:last -->" 1
+check "failure after a check: points at it" has pr_body "the line above is the last completed check."
 
 fresh report-refused
 run MODE=report LABEL=Screenshots "${comment_env[@]}" RESULT=failure ALLOWED=false
