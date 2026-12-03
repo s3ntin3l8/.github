@@ -43,7 +43,8 @@ start() {
   running="$RUNNING"$'\n'"> ⏳ **Rendering** \`${HEAD_SHA:0:7}\` (started $NOW, [run]($RUN_URL)): the merge base, then this PR."
   if [ -n "$id" ]; then
     # The earlier report, without its marker and without an earlier run's "rendering" line.
-    old=$(gh api "repos/$REPO/issues/comments/$id" --jq .body) || old=""
+    # A failed read is not an empty comment: leave the comment (and its report) as it is rather than overwrite it.
+    old=$(gh api "repos/$REPO/issues/comments/$id" --jq .body) || { say "could not read comment $id; leaving it"; return 0; }
     old=$(printf '%s\n' "$old" | sed -e "\|^$MARK\$|d" -e "\|^$RUNNING\$|,/^> ⏳/d" -e '/^> _The report below is for the previous push._$/d')
     # Two pushes before the first report leave nothing to keep: no "previous push" note over an empty comment.
     if [ -n "$(printf '%s' "$old" | tr -d '[:space:]')" ]; then
@@ -64,12 +65,22 @@ marker() { printf '%s\n' "$1" | tr -d '\r' | grep -o -m1 -E '<!--[[:space:]]*vis
 
 # Where the expectations come from: the PR body, else the issues the PR closes (the spec an agent worked from:
 # a Task Master worker cannot edit the PR body). Prints "source<TAB>marker", nothing when no one stated any.
+# A read that failed (a private repository whose token lacks `issues: read`) is reported in the comment through
+# UNREAD, so a missing comparison is never silent.
+UNREAD=""
 expected_marker() {
-  local line issue body
+  local line issue body issues
   if line=$(marker "${PR_BODY:-}"); then printf 'the PR\t%s\n' "$line"; return 0; fi
-  for issue in $(gh pr view "$PR" --repo "$REPO" --json closingIssuesReferences --jq '.closingIssuesReferences[].number' 2>/dev/null); do
+  if ! issues=$(gh pr view "$PR" --repo "$REPO" --json closingIssuesReferences --jq '.closingIssuesReferences[].number' 2>/dev/null); then
+    UNREAD="the issues this PR closes"
+    return 0
+  fi
+  for issue in $issues; do
     [[ "$issue" =~ ^[0-9]+$ ]] || continue
-    body=$(gh issue view "$issue" --repo "$REPO" --json body --jq .body 2>/dev/null) || continue
+    if ! body=$(gh issue view "$issue" --repo "$REPO" --json body --jq .body 2>/dev/null); then
+      UNREAD="${UNREAD:+$UNREAD, }#$issue"
+      continue
+    fi
     if line=$(marker "$body"); then printf '#%s\t%s\n' "$issue" "$line"; return 0; fi
   done
   return 0
@@ -78,8 +89,16 @@ expected_marker() {
 # What changed against the stated `<!-- visual-expect: ... -->`: empty when nobody stated any.
 expectations() {
   local summary=$1 line names changed all found source
-  found=$(expected_marker)
-  [ -n "$found" ] || return 0
+  # Not $(expected_marker): a subshell would lose UNREAD.
+  local tmp
+  tmp=$(mktemp) || return 0
+  expected_marker > "$tmp"
+  found=$(cat "$tmp"); rm -f "$tmp"
+  if [ -z "$found" ]; then
+    # shellcheck disable=SC2016 # literal backticks
+    [ -z "$UNREAD" ] || printf '_Visual expectations: could not read %s (a private repository needs `issues: read` for this job)._\n' "$UNREAD"
+    return 0
+  fi
   source=${found%%$'\t'*}
   line=${found#*$'\t'}
   # Scene names only: anything else in the list is dropped, never passed on.

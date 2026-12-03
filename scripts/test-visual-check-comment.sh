@@ -35,6 +35,7 @@ case "$joined" in
       [ "$author" = "github-actions[bot]" ] && head -n1 "$f" | grep -q -F -- "<!-- visual-kit:check -->" && echo "$id"
     done ;;
   "api repos/"*"/issues/comments/"*" --jq .body")
+    [ -e "$STATE/read-denied" ] && exit 1
     id=$(printf '%s' "$joined" | sed -n 's|.*/issues/comments/\([0-9]*\) .*|\1|p'); cat "$STATE"/comments/"$id".* ;;
   "api -X PATCH "*"/issues/comments/"*)
     id=$(printf '%s' "$joined" | sed -n 's|.*/issues/comments/\([0-9]*\).*|\1|p')
@@ -43,7 +44,7 @@ case "$joined" in
     id=$((500 + $(find "$STATE/comments" -type f | wc -l)))
     val body > "$STATE/comments/$id.github-actions[bot]"; log "create $id" ;;
   "pr view "*"--json body"*) [ -e "$STATE/pr_body" ] && cat "$STATE/pr_body" || exit 1 ;;
-  "pr view "*"--json closingIssuesReferences"*) cat "$STATE/closes" 2>/dev/null ;;
+  "pr view "*"--json closingIssuesReferences"*) [ -e "$STATE/closes-denied" ] && exit 1; cat "$STATE/closes" 2>/dev/null ;;
   "issue view "*"--json body"*)
     n=$(printf '%s' "$joined" | sed -n 's/^issue view \([0-9]*\) .*/\1/p'); cat "$STATE/issue-$n" 2>/dev/null || exit 1 ;;
   *) log "UNEXPECTED gh $joined"; exit 1 ;;
@@ -211,6 +212,23 @@ check "issue: and applied" has "Changed as expected: \`cards\`"
 printf '<!-- visual-expect: jobs -->\nCloses #12\n' > "$STATE/pr_body"
 run MODE=report
 check "PR body wins over the issue" has "### Against the visual expectations of the PR"
+
+fresh expect-issue-unreadable
+summary_json "$ENTRIES"
+printf 'Closes #12\n' > "$STATE/pr_body"
+printf '12\n' > "$STATE/closes"
+run MODE=report
+check "unreadable issue: said, not silent" has "could not read #12"
+touch "$STATE/closes-denied"
+run MODE=report
+check "unreadable closing refs: said" has "could not read the issues this PR closes"
+
+fresh start-read-fails
+printf '<!-- visual-kit:check -->\n## Visual check\n\nKeep me.\n' > "$STATE/comments/304.github-actions[bot]"
+touch "$STATE/read-denied"
+run MODE=start
+check "start, comment unreadable: left as it is" has "Keep me."
+check "start, comment unreadable: not rewritten" hasnt "Rendering"
 
 echo "visual-check-comment: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
