@@ -306,9 +306,15 @@ jobs:
           SHA: ${{ steps.push.outputs.sha }}
           CHANGED: ${{ steps.images.outputs.changed }}
           APPROVED: ${{ steps.approve.outputs.approved }}
+          DEPENDABOT: ${{ steps.gate.outputs.commit_suffix }}
           NUMBER: ${{ steps.gate.outputs.number }}
         run: |
           set -euo pipefail
+          if [ "$CHANGED" != true ] && [ -n "$DEPENDABOT" ]; then
+            # A Dependabot bump dispatches this on every rebase: say nothing when there is nothing to commit.
+            echo "Nothing to commit on a Dependabot dispatch; no reply."
+            exit 0
+          fi
           if [ "$CHANGED" != true ]; then
             body="**/update-baselines**: the baselines already match what this branch renders; nothing to commit. ([run]($RUN_URL))"
           else

@@ -5,12 +5,13 @@ name: Visual-kit bump baselines
 # renders in CI and pushes one commit to the PR branch. The renderer is part of every baseline, so a bump without
 # regenerated baselines would make the next unrelated PR report shots it did not change.
 #
-# The caller triggers it on `pull_request_target` (Dependabot's `pull_request` runs get a read-only token, which
-# cannot dispatch), filtered to the Dockerfile path. This job never checks out or runs the PR's code: it only reads the
-# event and dispatches with `actions: write`. Only Dependabot's own pushes dispatch: the regenerated-baselines commit
-# is pushed by github-actions[bot], so its `synchronize` event does nothing here. That commit carries
-# `[dependabot skip]` (visual-baselines.yml), so Dependabot keeps rebasing the branch over it, and the rebased head
-# dispatches a fresh regeneration.
+# The caller triggers it on `pull_request` filtered to the Dockerfile path, and grants the job `actions: write`: a
+# Dependabot-triggered run's token is read-only by default, but the `permissions` key raises it (no
+# `pull_request_target` needed). This job never checks out or runs the PR's code: it only reads the event and
+# dispatches. Only Dependabot's own pushes dispatch: the regenerated-baselines commit is pushed by
+# github-actions[bot], so its `synchronize` event does nothing here (nor does a maintainer's "Update branch": comment
+# `/update-baselines` then). That commit carries `[dependabot skip]` (visual-baselines.yml), so Dependabot keeps
+# rebasing the branch over it, and the rebased head dispatches a fresh regeneration.
 on:
   workflow_call:
     inputs:
@@ -24,8 +25,8 @@ jobs:
   dispatch:
     # The actor check only keeps the baselines commit's own `synchronize` (github-actions[bot]) from dispatching again;
     # it authorizes nothing. The PR author is the condition that matters, and visual-baselines.yml checks it again
-    # before running anything. A spoofed actor could at most dispatch a regeneration for a Dependabot PR.
-    if: ${{ github.event_name == 'pull_request_target' && github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]' }} # zizmor: ignore[bot-conditions]
+    # before running anything (keep that check: this condition alone is not the gate). A spoofed actor could at most dispatch a regeneration for a Dependabot PR.
+    if: ${{ github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]' }} # zizmor: ignore[bot-conditions]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -228,18 +228,20 @@ jobs:
 
 ### [Visual-Kit-Bump-Baselines](.github/workflows/visual-bump-baselines.yml)
 A Dependabot PR that bumps the pinned visual-kit image regenerates its own committed baselines: on its `opened`/`synchronize`/`reopened` events it dispatches the caller's Visual-Baselines workflow with the PR number, so the bump arrives with its baselines and the reviewer only skims the visual report. Nothing runs for anyone else's PR or push, including the baselines commit itself (pushed by `github-actions[bot]`), so it does not loop; when Dependabot rebases over that commit, the new head dispatches again.
-- **Caller:** `pull_request_target` filtered to `visual/Dockerfile`; the job checks out nothing and runs none of the PR's code, it only dispatches.
+- **Caller:** `pull_request` filtered to `visual/Dockerfile`, with `actions: write` on the job (a Dependabot run's token is read-only by default; `permissions` raises it). The job checks out nothing and runs none of the PR's code, it only dispatches. A dispatch that finds nothing to commit posts no reply.
 - **Caller permissions (required):** `actions: write`.
 - **Inputs:** `workflow` (default `visual-baselines.yml`: the caller's Visual-Baselines workflow, which must accept a `pr` dispatch input).
 
 ```yaml
 name: Visual-kit bump baselines
 on:
-  # zizmor flags pull_request_target; this job runs none of the PR's code and only dispatches.
-  pull_request_target: # zizmor: ignore[dangerous-triggers]
+  pull_request:
     types: [opened, synchronize, reopened]
-    paths: [visual/Dockerfile]
+    paths: [visual/Dockerfile] # the file that pins the visual-kit image
 permissions: {}
+concurrency:
+  group: visual-bump-baselines-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
 jobs:
   dispatch:
     if: github.actor == 'dependabot[bot]'
