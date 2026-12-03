@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# Exercises .github/actions/visual-check-comment/comment.sh (visual-check.yml's sticky PR comment) against a fake gh.
+#
+# Usage: scripts/test-visual-check-comment.sh
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SCRIPT="$ROOT/.github/actions/visual-check-comment/comment.sh"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+PASS=0
+FAIL=0
+
+# ── the fake gh ────────────────────────────────────────────────────────────
+# State lives in $STATE: comments/<id>.<author> (one file per comment), pr_body (the live PR body), and a log of
+# every write.
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/gh" <<'GH'
+#!/usr/bin/env bash
+args=("$@")
+joined="${args[*]}"
+log() { echo "$*" >> "$STATE/log"; }
+[ -e "$STATE/broken" ] && { echo boom >&2; exit 1; }
+val() {
+  local i
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    [ "${args[$i]}" = -f ] && case "${args[$((i + 1))]}" in "$1="*) printf '%s' "${args[$((i + 1))]#"$1"=}"; return ;; esac
+  done
+}
+case "$joined" in
+  "api repos/"*"/issues/"*"/comments --paginate"*)
+    for f in "$STATE"/comments/*; do
+      [ -e "$f" ] || continue
+      name=$(basename "$f"); id=${name%%.*}; author=${name#*.}
+      [ "$author" = "github-actions[bot]" ] && head -n1 "$f" | grep -q -F -- "<!-- visual-kit:check -->" && echo "$id"
+    done ;;
+  "api repos/"*"/issues/comments/"*" --jq .body")
+    [ -e "$STATE/read-denied" ] && exit 1
+    id=$(printf '%s' "$joined" | sed -n 's|.*/issues/comments/\([0-9]*\) .*|\1|p'); cat "$STATE"/comments/"$id".* ;;
+  "api -X PATCH "*"/issues/comments/"*)
+    id=$(printf '%s' "$joined" | sed -n 's|.*/issues/comments/\([0-9]*\).*|\1|p')
+    f=$(ls "$STATE"/comments/"$id".*); val body > "$f"; log "edit $id" ;;
+  "api repos/"*"/issues/"*"/comments -f body="*)
+    id=$((500 + $(find "$STATE/comments" -type f | wc -l)))
+    val body > "$STATE/comments/$id.github-actions[bot]"; log "create $id" ;;
+  "pr view "*"--json body"*) [ -e "$STATE/pr_body" ] && cat "$STATE/pr_body" || exit 1 ;;
+  "pr view "*"--json closingIssuesReferences"*) [ -e "$STATE/closes-denied" ] && exit 1; cat "$STATE/closes" 2>/dev/null ;;
+  "issue view "*"--json body"*)
+    n=$(printf '%s' "$joined" | sed -n 's/^issue view \([0-9]*\) .*/\1/p'); cat "$STATE/issue-$n" 2>/dev/null || exit 1 ;;
+  *) log "UNEXPECTED gh $joined"; exit 1 ;;
+esac
+GH
+chmod +x "$TMP/bin/gh"
+export PATH="$TMP/bin:$PATH"
+
+fresh() {
+  export STATE="$TMP/state-$1"
+  rm -rf "$STATE"; mkdir -p "$STATE/comments" "$STATE/report"
+  : > "$STATE/log"
+  printf '## Visual check\n\n4 shots compared.\n' > "$STATE/report/summary.md"
+  echo '{"entries": []}' > "$STATE/report/summary.json"
+}
+
+run() {
+  env REPO=o/r PR=7 RUN_URL=https://x/runs/9 HEAD_SHA=abcdef1234567 NOW="10:00 UTC" REPORT_PATH="$STATE/report" "$@" \
+    bash "$SCRIPT" > "$STATE/stdout" 2>&1
+  echo $? > "$STATE/rc"
+}
+
+# The bot's sticky comment (the only one the tests create through the script).
+bot() { cat "$STATE"/comments/*.github-actions*; }
+
+check() {
+  local name=$1; shift
+  if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: $name"; echo "--- comment:"; bot 2>/dev/null | sed 's/^/    /'; fi
+}
+has() { bot | grep -q -F -- "$1"; }
+hasnt() { ! bot | grep -q -F -- "$1"; }
+count() { [ "$(bot | grep -c -F -- "$1")" = "$2" ]; }
+summary_json() { printf '%s\n' "$1" > "$STATE/report/summary.json"; }
+
+# ── start ──────────────────────────────────────────────────────────────────
+fresh start-new
+run MODE=start
+check "start: creates the comment" has "<!-- visual-kit:check -->"
+check "start: says it is rendering which commit" has "⏳ **Rendering** \`abcdef1\` (started 10:00 UTC, [run](https://x/runs/9))"
+check "start: exits 0" grep -qx 0 "$STATE/rc"
+
+fresh start-existing
+printf '<!-- visual-kit:check -->\n## Visual check\n\nOld report.\n' > "$STATE/comments/301.github-actions[bot]"
+run MODE=start
+check "start: keeps the previous report" has "Old report."
+check "start: marks it as the previous push's" has "_The report below is for the previous push._"
+check "start: edits, never adds" grep -q "edit 301" "$STATE/log"
+run MODE=start
+check "start twice: one rendering line" count "⏳ **Rendering**" 1
+check "start twice: one marker" count "<!-- visual-kit:check -->" 1
+check "start twice: one previous-push note" count "previous push" 1
+check "start twice: the report is still there" has "Old report."
+
+fresh start-twice-no-report
+run MODE=start
+run MODE=start HEAD_SHA=bbbbbbb1234567
+check "two starts, no report: the newest commit" has "\`bbbbbbb\`"
+check "two starts, no report: no previous-push note" hasnt "previous push"
+check "two starts, no report: one rendering line" count "⏳ **Rendering**" 1
+
+fresh start-quoted
+# A collaborator quoting the marker is never edited; the bot makes its own comment.
+printf '<!-- visual-kit:check -->\nquoted by a human\n' > "$STATE/comments/302.alice"
+run MODE=start
+check "start: a human's comment with the marker is left alone" grep -qx "quoted by a human" "$STATE/comments/302.alice"
+
+fresh start-broken
+touch "$STATE/broken"
+run MODE=start
+check "start: a gh failure never fails the step" grep -qx 0 "$STATE/rc"
+
+# ── report ─────────────────────────────────────────────────────────────────
+fresh report-replaces
+# shellcheck disable=SC2016 # literal backticks
+printf '<!-- visual-kit:check -->\n<!-- visual-kit:running -->\n> ⏳ **Rendering** `x`\n> _The report below is for the previous push._\n\nOld report.\n' > "$STATE/comments/303.github-actions[bot]"
+run MODE=report
+check "report: replaces the rendering line" hasnt "⏳"
+check "report: drops the previous report" hasnt "Old report."
+check "report: the new summary" has "4 shots compared."
+check "report: links the run" has "[Full report (before / after / diff)](https://x/runs/9)"
+
+fresh report-missing
+rm "$STATE/report/summary.md" "$STATE/report/summary.json"
+run MODE=report
+check "no report: says so" has "The check produced no report; see the run log."
+
+# Baselines hint: old reports (no baselineResult) and new ones.
+fresh hint-old-shape
+summary_json '{"entries":[{"file":"a.desktop.dark.png","result":"changed","baseline":true}]}'
+run MODE=report BASELINES_HINT=true
+check "hint, old report: a changed baselined shot is listed" has "- \`a.desktop.dark.png\`"
+
+fresh hint-already-updated
+summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"changed","baseline":true,"baselineResult":"same"}]}'
+run MODE=report BASELINES_HINT=true
+check "hint: a PR that regenerated its baselines is not reminded" hasnt "Committed baselines are out of date"
+
+fresh hint-behind
+summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"same","baseline":true,"baselineResult":"changed"}]}'
+run MODE=report BASELINES_HINT=true
+check "hint: a baseline main left stale is not this PR's" hasnt "Committed baselines are out of date"
+
+fresh hint-moved
+summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"changed","baseline":true,"baselineResult":"changed"}]}'
+run MODE=report BASELINES_HINT=true
+check "hint: a moved, not regenerated baseline is listed" has "Committed baselines are out of date"
+run MODE=report BASELINES_HINT=false
+check "hint off: nothing" hasnt "Committed baselines are out of date"
+
+# Visual expectations.
+ENTRIES='{"entries":[
+  {"file":"cards.desktop.dark.png","scene":"cards","result":"changed"},
+  {"file":"cards.phone.dark.png","scene":"cards","result":"same"},
+  {"file":"menu.desktop.dark.png","result":"changed"},
+  {"file":"settings.desktop.dark.png","scene":"settings","result":"same"},
+  {"file":"jobs.desktop.dark.png","scene":"jobs","result":"new"}]}'
+
+fresh expect-split
+summary_json "$ENTRIES"
+printf 'Intro\r\n<!-- visual-expect: cards, settings, typo-scene -->\r\nmore\n' > "$STATE/pr_body"
+run MODE=report
+check "expect: expected changes" has "- ✅ Changed as expected: \`cards\`"
+check "expect: unexpected changes (old-style file names too)" has "- ⚠️ **Changed, not expected:** \`jobs\`, \`menu\`."
+check "expect: expected but unchanged" has "- ⚠️ **Expected, but unchanged:** \`settings\`."
+check "expect: expected but not rendered" has "- ⚠️ **Expected, but not rendered:** \`typo-scene\`."
+
+fresh expect-none
+summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"same"}]}'
+printf '<!-- visual-expect: none -->\n' > "$STATE/pr_body"
+run MODE=report
+check "expect none, nothing changed" has "- ✅ Nothing changed, as expected."
+check "expect none: says so" has "No visual change is expected."
+
+fresh expect-absent
+summary_json "$ENTRIES"
+printf 'No marker here.\n' > "$STATE/pr_body"
+run MODE=report
+check "no marker: no section" hasnt "visual expectations"
+
+fresh expect-hostile
+summary_json "$ENTRIES"
+# shellcheck disable=SC2016 # literal
+printf '<!-- visual-expect: cards, $(touch %s/pwned), `x` -->\n' "$STATE" > "$STATE/pr_body"
+run MODE=report
+check "hostile names: never run" bash -c "[ ! -e '$STATE/pwned' ]"
+check "hostile names: dropped" hasnt "pwned"
+check "hostile names: valid ones kept" has "Changed as expected: \`cards\`"
+
+fresh expect-env-fallback
+summary_json "$ENTRIES"
+# No live body (gh pr view fails): the event's body is used.
+run MODE=report PR_BODY='<!-- visual-expect: jobs -->'
+check "fallback body: used" has "Changed as expected: \`jobs\`"
+
+fresh expect-from-issue
+summary_json "$ENTRIES"
+printf 'Closes #12\n' > "$STATE/pr_body"
+printf '11\n12\n' > "$STATE/closes"
+printf 'No marker in this one.\n' > "$STATE/issue-11"
+printf '## Visual expectations\n<!-- visual-expect: cards -->\n' > "$STATE/issue-12"
+run MODE=report
+check "issue: the spec's expectations are used" has "### Against the visual expectations of #12"
+check "issue: and applied" has "Changed as expected: \`cards\`"
+# The PR body wins over the issue.
+printf '<!-- visual-expect: jobs -->\nCloses #12\n' > "$STATE/pr_body"
+run MODE=report
+check "PR body wins over the issue" has "### Against the visual expectations of the PR"
+
+fresh expect-issue-unreadable
+summary_json "$ENTRIES"
+printf 'Closes #12\n' > "$STATE/pr_body"
+printf '12\n' > "$STATE/closes"
+run MODE=report
+check "unreadable issue: said, not silent" has "could not read #12"
+touch "$STATE/closes-denied"
+run MODE=report
+check "unreadable closing refs: said" has "could not read the issues this PR closes"
+
+fresh expect-one-unreadable
+summary_json "$ENTRIES"
+printf 'Closes #11 and #12\n' > "$STATE/pr_body"
+printf '11\n12\n' > "$STATE/closes"
+printf '<!-- visual-expect: cards -->\n' > "$STATE/issue-12"
+run MODE=report
+check "one issue unreadable, another read: compared" has "Changed as expected: \`cards\`"
+check "one issue unreadable, another read: still said" has "could not read #11"
+
+fresh start-read-fails
+printf '<!-- visual-kit:check -->\n## Visual check\n\nKeep me.\n' > "$STATE/comments/304.github-actions[bot]"
+touch "$STATE/read-denied"
+run MODE=start
+check "start, comment unreadable: left as it is" has "Keep me."
+check "start, comment unreadable: not rewritten" hasnt "Rendering"
+
+echo "visual-check-comment: $PASS passed, $FAIL failed"
+[ "$FAIL" = 0 ]

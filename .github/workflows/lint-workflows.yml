@@ -83,3 +83,6 @@ jobs:
       # (`issue_comment` runs the consumer's default-branch caller), so this is its only gate before @main.
       - name: Run the visual-refresh status harness
         run: bash scripts/test-visual-refresh-status.sh
+
+      - name: Run the visual-check comment harness
+        run: bash scripts/test-visual-check-comment.sh

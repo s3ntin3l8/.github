@@ -57,6 +57,15 @@ on:
         required: false
         type: boolean
         default: false
+      base-cache:
+        description: >-
+          Keep the merge base's render in the Actions cache (keyed on the merge-base commit and the harness the
+          base is rendered with), so a later run on the same base renders only the PR. visual-kit checks its own
+          cache key on top (image, scenes.json, hooks, harness), so a stale entry is never reused. Call this workflow
+          on `push` to the default branch as well to render each new base once, before the pull requests need it.
+        required: false
+        type: boolean
+        default: true
       timeout-minutes:
         required: false
         type: number
@@ -69,10 +78,11 @@ on:
 
 # One run per PR: a push while the previous check still renders cancels it, so two runs never race to post the
 # sticky comment. The group name is deliberately not the caller's (`<workflow>-<ref>`): the same name in both
-# would make the called run cancel its own caller.
+# would make the called run cancel its own caller. A run on the default branch (the base cache) is never cancelled:
+# each one renders a base that pull requests branching from that commit will look for.
 concurrency:
-  group: visual-check-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
-  cancel-in-progress: true
+  group: visual-check-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}${{ github.event_name == 'push' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 # Dependencies the demo needs are installed by `.github/visual-setup.sh` when the repo has one
 # (reviewable and version-controlled, same convention hook as ci-go's `.github/ci-prebuild.sh`):
@@ -91,13 +101,50 @@ jobs:
       ROUTES: ${{ inputs.routes }}
       REPORT_PATH: ${{ inputs.report-path }}
       HEALTH_GATE: ${{ inputs.health-gate && '1' || '0' }}
-      BASE_REF: ${{ github.base_ref }}
+      # A pull request compares with its base branch; a push to the default branch renders that branch's own base.
+      BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
     steps:
       - name: Checkout (full history, because the base is the merge base)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Say the check is running
+        # Before anything slow, so the PR shows that a check is underway and for which commit. A fork's token is
+        # read-only, and its code is not ours to report on.
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        continue-on-error: true
+        uses: s3ntin3l8/.github/.github/actions/visual-check-comment@main
+        with:
+          mode: start
+
+      - name: Cache key for the base render
+        id: base-key
+        if: ${{ inputs.base-cache }}
+        run: |
+          set -euo pipefail
+          merge_base=$(git merge-base HEAD "origin/$BASE_REF")
+          # The merge base is what run.sh renders too (`git merge-base HEAD origin/<base>`, HEAD being this checkout),
+          # and it is part of visual-kit's own key. Besides it, the base is rendered with this checkout's (the PR's)
+          # copy of what run.sh keys on: scenes.json, hooks, host hooks, the image (Dockerfile), and scenes.json's
+          # baseHarness and cacheKeyFiles. Blob ids of exactly those, so an unrelated change under visual/ (a baselines
+          # commit) does not miss a base that is still valid.
+          extra=()
+          if [ -f visual/scenes.json ]; then
+            mapfile -t extra < <(jq -r '((.baseHarness // []) + (.cacheKeyFiles // []))[]' visual/scenes.json)
+          fi
+          harness=$(git ls-files -s -- visual/scenes.json visual/hooks.mjs visual/host-hooks.sh visual/Dockerfile "${extra[@]}" | sha256sum | cut -c1-16)
+          echo "key=visual-kit-base-$merge_base-$harness" >> "$GITHUB_OUTPUT"
+          echo "Base render cache key: visual-kit-base-$merge_base-$harness"
+
+      - name: Restore the base render
+        if: ${{ inputs.base-cache }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # visual-kit's own cache root (`$XDG_CACHE_HOME/visual-kit`, set for the check step below).
+          path: ${{ runner.temp }}/visual-kit-cache
+          key: ${{ steps.base-key.outputs.key }}
 
       - name: Set up Python
         if: ${{ inputs.python-version != '' }}
@@ -120,9 +167,11 @@ jobs:
           fi
 
       - name: Visual check
+        env:
+          XDG_CACHE_HOME: ${{ runner.temp }}/visual-kit-cache
         run: |
           set -euo pipefail
-          args=("BASE=origin/${BASE_REF:-main}")
+          args=("BASE=origin/$BASE_REF")
           if [ -n "$ROUTES" ]; then args+=("ROUTES=$ROUTES"); fi
           if [ "$HEALTH_GATE" = 1 ]; then args+=("HEALTH_GATE=1"); fi
           rc=0
@@ -149,49 +198,11 @@ jobs:
       - name: Comment the summary on the PR
         # A fork's token is read-only, and its code is not ours to report on.
         if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          BASELINES_HINT: ${{ inputs.baselines-hint }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          marker='<!-- visual-kit:check -->'
-          summary="$REPORT_PATH/summary.md"
-          if [ -f "$summary" ]; then
-            # An issue comment holds at most 65536 characters: cut at 60000 bytes and let iconv drop a
-            # multi-byte character the cut may have split (the API rejects invalid UTF-8).
-            # iconv -c drops the split character but still exits 1 on an incomplete tail, which pipefail
-            # would turn into a failed step; the valid prefix on stdout is what we want.
-            body=$(head -c 60000 "$summary" | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || true)
-            if [ "$(wc -c < "$summary")" -gt 60000 ]; then
-              body="$body"$'\n\n'"_(summary truncated; the full report is in the artifact)_"
-            fi
-          else
-            body="## Visual check"$'\n\n'"The check produced no report; see the run log."
-          fi
-          # Shots with a committed baseline that this PR moves: the author has to move the baselines with it, or `main`'s
-          # go stale and every later PR shows the same scenes as changed. Only ever a note: any failure here (no
-          # summary.json, not JSON, no jq) leaves the comment as it was.
-          if [ "$BASELINES_HINT" = true ] && [ -f "$REPORT_PATH/summary.json" ]; then
-            moved=$(jq -r '.entries[] | select(.baseline == true and .result == "changed") | "- `\(.file)`"' "$REPORT_PATH/summary.json" 2>/dev/null || true)
-            if [ -n "$moved" ]; then
-              body="$body"$'\n\n'"### Committed baselines are out of date"$'\n\n'"This change moves shots that have a committed baseline:"$'\n\n'"$moved"$'\n\n'"If that is intended, comment \`/update-baselines\` (or run \`make visual-baseline\`) so the baselines move with it; otherwise \`main\`'s go stale."
-            fi
-          fi
-          body="$marker"$'\n'"$body"$'\n\n'"[Full report (before / after / diff)]($RUN_URL) is the \`visual-check-report\` artifact of this run."
-          # Collect first, then take the first line: `gh api --paginate | head -n1` takes SIGPIPE (141) once head
-          # exits while gh still has pages to write, which `set -o pipefail` turns into a failed step. Only the
-          # Actions bot's own comment counts: a collaborator's comment with the same prefix must not be PATCHed.
-          ids=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
-            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id")
-          id=${ids%%$'\n'*}
-          if [ -n "$id" ]; then
-            gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" --silent
-          else
-            gh api "repos/$REPO/issues/$PR/comments" -f body="$body" --silent
-          fi
+        uses: s3ntin3l8/.github/.github/actions/visual-check-comment@main
+        with:
+          mode: report
+          report-path: ${{ inputs.report-path }}
+          baselines-hint: ${{ inputs.baselines-hint }}
 
   # Its own job so it is its own check (`<caller job> / health`), with no extra token permission. It reads the
   # verdict visual-kit wrote into summary.json; the pixel report above stays advisory. Never in a required list

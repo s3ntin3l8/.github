@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# The sticky PR comment of visual-check.yml: one comment per PR, found by its marker and by its author (the Actions
+# bot), so a collaborator's comment that quotes the marker is never edited.
+#
+#   MODE=start   before rendering: say the check is running, for which commit, since when, with the run link. An
+#                earlier report stays below that line (marked as the previous push's), so the PR never loses it.
+#   MODE=report  after rendering: replace the comment with the report (summary.md), the baselines hint and, when the
+#                PR body, or an issue the PR closes, states which scenes it means to change
+#                (`<!-- visual-expect: a, b -->`), what changed against that statement.
+#
+# Environment (from the workflow, never interpolated into a script):
+#   MODE, REPO, PR, GH_TOKEN, RUN_URL, HEAD_SHA, REPORT_PATH, BASELINES_HINT (true|false), PR_BODY
+#   tests: NOW (fixed timestamp)
+set -uo pipefail
+
+MARK='<!-- visual-kit:check -->'
+RUNNING='<!-- visual-kit:running -->'
+NOW=${NOW:-$(date -u +'%H:%M UTC')}
+
+say() { echo "visual-check-comment: $*"; }
+
+# The id of the sticky comment, empty when there is none. Collect first, then take the first line:
+# `gh api --paginate | head -n1` takes SIGPIPE once head exits while gh still has pages to write.
+sticky() {
+  local ids
+  ids=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+    --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$MARK\"))) | .id") || return 0
+  printf '%s' "${ids%%$'\n'*}"
+}
+
+put() {
+  local id=$1 body=$2
+  if [ -n "$id" ]; then
+    gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" --silent
+  else
+    gh api "repos/$REPO/issues/$PR/comments" -f body="$body" --silent
+  fi
+}
+
+start() {
+  local id old running
+  id=$(sticky)
+  running="$RUNNING"$'\n'"> ⏳ **Rendering** \`${HEAD_SHA:0:7}\` (started $NOW, [run]($RUN_URL)): the merge base, then this PR."
+  if [ -n "$id" ]; then
+    # The earlier report, without its marker and without an earlier run's "rendering" line.
+    # A failed read is not an empty comment: leave the comment (and its report) as it is rather than overwrite it.
+    old=$(gh api "repos/$REPO/issues/comments/$id" --jq .body) || { say "could not read comment $id; leaving it"; return 0; }
+    old=$(printf '%s\n' "$old" | sed -e "\|^$MARK\$|d" -e "\|^$RUNNING\$|,/^> ⏳/d" -e '/^> _The report below is for the previous push._$/d')
+    # Two pushes before the first report leave nothing to keep: no "previous push" note over an empty comment.
+    if [ -n "$(printf '%s' "$old" | tr -d '[:space:]')" ]; then
+      put "$id" "$MARK"$'\n'"$running"$'\n'"> _The report below is for the previous push._"$'\n\n'"$old"
+    else
+      put "$id" "$MARK"$'\n'"$running"
+    fi
+  else
+    put "" "$MARK"$'\n'"$running"
+  fi
+}
+
+# The scene a summary.json entry belongs to: `.scene` (visual-kit 0.5+) or the check profile's `scene.vp.scheme.png`.
+SCENE='(.scene // (.file | sub("\\.[^.]+\\.[^.]+\\.png$"; "")))'
+
+# The first `<!-- visual-expect: ... -->` in a text, empty when there is none.
+marker() { printf '%s\n' "$1" | tr -d '\r' | grep -o -m1 -E '<!--[[:space:]]*visual-expect:[^>]*-->'; }
+
+# Where the expectations come from: the PR body, else the issues the PR closes (the spec an agent worked from:
+# a Task Master worker cannot edit the PR body). Prints "source<TAB>marker", nothing when no one stated any.
+# A read that failed (a private repository whose token lacks `issues: read`) is reported in the comment through
+# UNREAD, so a missing comparison is never silent.
+UNREAD=""
+expected_marker() {
+  local line issue body issues
+  if line=$(marker "${PR_BODY:-}"); then printf 'the PR\t%s\n' "$line"; return 0; fi
+  if ! issues=$(gh pr view "$PR" --repo "$REPO" --json closingIssuesReferences --jq '.closingIssuesReferences[].number' 2>/dev/null); then
+    UNREAD="the issues this PR closes"
+    return 0
+  fi
+  for issue in $issues; do
+    [[ "$issue" =~ ^[0-9]+$ ]] || continue
+    if ! body=$(gh issue view "$issue" --repo "$REPO" --json body --jq .body 2>/dev/null); then
+      UNREAD="${UNREAD:+$UNREAD, }#$issue"
+      continue
+    fi
+    if line=$(marker "$body"); then printf '#%s\t%s\n' "$issue" "$line"; return 0; fi
+  done
+  return 0
+}
+
+# shellcheck disable=SC2016 # literal backticks
+unread_line() { printf '_Visual expectations: could not read %s (a private repository needs `issues: read` for this job)._\n' "$UNREAD"; }
+
+# What changed against the stated `<!-- visual-expect: ... -->`: empty when nobody stated any.
+expectations() {
+  local summary=$1 line names changed all found source
+  # Not $(expected_marker): a subshell would lose UNREAD.
+  local tmp
+  tmp=$(mktemp) || return 0
+  expected_marker > "$tmp"
+  found=$(cat "$tmp"); rm -f "$tmp"
+  if [ -z "$found" ]; then
+    [ -z "$UNREAD" ] || unread_line
+    return 0
+  fi
+  source=${found%%$'\t'*}
+  line=${found#*$'\t'}
+  # Scene names only: anything else in the list is dropped, never passed on.
+  names=$(printf '%s' "$line" | sed -E 's/<!--[[:space:]]*visual-expect://; s/-->$//' | tr ',[:space:]' '\n' | grep -E '^[A-Za-z0-9._/-]+$' | sort -u)
+  changed=$(jq -r "[.entries[] | select(.result != \"same\") | $SCENE] | unique | .[]" "$summary") || return 0
+  all=$(jq -r "[.entries[] | $SCENE] | unique | .[]" "$summary") || return 0
+  if [ "$names" = none ]; then names=""; fi
+  # shellcheck disable=SC2016 # literal backticks
+  local fmt='s/.*/`&`/'
+  local expected unexpected unchanged missing
+  expected=$(comm -12 <(printf '%s\n' "$names" | sed '/^$/d') <(printf '%s\n' "$changed" | sed '/^$/d') | sed "$fmt" | paste -sd, - | sed 's/,/, /g')
+  unexpected=$(comm -13 <(printf '%s\n' "$names" | sed '/^$/d') <(printf '%s\n' "$changed" | sed '/^$/d') | sed "$fmt" | paste -sd, - | sed 's/,/, /g')
+  unchanged=$(comm -23 <(printf '%s\n' "$names" | sed '/^$/d') <(printf '%s\n' "$changed" | sed '/^$/d') | comm -12 - <(printf '%s\n' "$all" | sed '/^$/d') | sed "$fmt" | paste -sd, - | sed 's/,/, /g')
+  missing=$(comm -23 <(printf '%s\n' "$names" | sed '/^$/d') <(printf '%s\n' "$all" | sed '/^$/d') | sed "$fmt" | paste -sd, - | sed 's/,/, /g')
+  printf '### Against the visual expectations of %s\n\n' "$source"
+  if [ -z "$names" ]; then printf 'No visual change is expected.\n\n'; fi
+  [ -z "$expected" ] || printf -- '- ✅ Changed as expected: %s\n' "$expected"
+  [ -z "$unexpected" ] || printf -- '- ⚠️ **Changed, not expected:** %s. Say why in the PR, or fix it.\n' "$unexpected"
+  [ -z "$unchanged" ] || printf -- '- ⚠️ **Expected, but unchanged:** %s. The change does not show there.\n' "$unchanged"
+  # shellcheck disable=SC2016 # literal backticks
+  [ -z "$missing" ] || printf -- '- ⚠️ **Expected, but not rendered:** %s. No such scene in this check (a typo, or it needs a scene in `visual/scenes.json`).\n' "$missing"
+  if [ -z "$expected$unexpected$unchanged$missing" ]; then printf -- '- ✅ Nothing changed, as expected.\n'; fi
+  # An unreadable issue next to a readable one: the comparison above may be against the wrong spec.
+  if [ -n "$UNREAD" ]; then printf '\n'; unread_line; fi
+}
+
+report() {
+  local summary="$REPORT_PATH/summary.md" json="$REPORT_PATH/summary.json" body moved expect
+  if [ -f "$summary" ]; then
+    # An issue comment holds at most 65536 characters: cut at 60000 bytes and let iconv drop a multi-byte character
+    # the cut may have split (iconv -c still exits 1 on an incomplete tail; the valid prefix is what we want).
+    body=$(head -c 60000 "$summary" | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || true)
+    if [ "$(wc -c < "$summary")" -gt 60000 ]; then
+      body="$body"$'\n\n'"_(summary truncated; the full report is in the artifact)_"
+    fi
+  else
+    body="## Visual check"$'\n\n'"The check produced no report; see the run log."
+  fi
+  if [ -f "$json" ]; then
+    # The body as it is now, not as it was at the push: the author often writes the PR section while the check runs.
+    local live
+    if live=$(gh pr view "$PR" --repo "$REPO" --json body --jq .body 2>/dev/null); then PR_BODY=$live; fi
+    # Before the table's details: what the author has to look at first.
+    expect=$(expectations "$json" 2>/dev/null) || expect=""
+    [ -z "$expect" ] || body="$body"$'\n\n'"$expect"
+    # Shots this PR moved that still differ from their committed baseline. `baselineResult` (visual-kit 0.5+) is the
+    # head against the committed file, so a PR that already ran /update-baselines is not reminded again; older
+    # reports compared against the baseline in `result` itself and have no `baselineResult`.
+    if [ "${BASELINES_HINT:-false}" = true ]; then
+      moved=$(jq -r '.entries[] | select(.baseline == true and .result == "changed" and ((.baselineResult // "changed") == "changed")) | "- `\(.file)`"' "$json" 2>/dev/null) || moved=""
+      if [ -n "$moved" ]; then
+        body="$body"$'\n\n'"### Committed baselines are out of date"$'\n\n'"This change moves shots that have a committed baseline:"$'\n\n'"$moved"$'\n\n'"If that is intended, comment \`/update-baselines\` (or run \`make visual-baseline\`) so the baselines move with it; otherwise \`main\`'s go stale."
+      fi
+    fi
+  fi
+  body="$MARK"$'\n'"$body"$'\n\n'"[Full report (before / after / diff)]($RUN_URL) is the \`visual-check-report\` artifact of this run."
+  put "$(sticky)" "$body"
+}
+
+case "${MODE:-}" in
+  start) start || say "could not post the progress comment (the check goes on)" ;;
+  report) report ;;
+  *) say "unknown MODE '${MODE:-}'"; exit 1 ;;
+esac
