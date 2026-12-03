@@ -125,13 +125,16 @@ jobs:
         run: |
           set -euo pipefail
           merge_base=$(git merge-base HEAD "origin/$BASE_REF")
-          # What the base is rendered with besides its own commit: the visual folder (scenes, hooks, Dockerfile) and
-          # the working tree's harness paths (scenes.json's baseHarness and cacheKeyFiles). Blob ids of tracked files.
+          # The merge base is what run.sh renders too (`git merge-base HEAD origin/<base>`, HEAD being this checkout),
+          # and it is part of visual-kit's own key. Besides it, the base is rendered with this checkout's (the PR's)
+          # copy of what run.sh keys on: scenes.json, hooks, host hooks, the image (Dockerfile), and scenes.json's
+          # baseHarness and cacheKeyFiles. Blob ids of exactly those, so an unrelated change under visual/ (a baselines
+          # commit) does not miss a base that is still valid.
           extra=()
           if [ -f visual/scenes.json ]; then
             mapfile -t extra < <(jq -r '((.baseHarness // []) + (.cacheKeyFiles // []))[]' visual/scenes.json)
           fi
-          harness=$(git ls-files -s -- visual "${extra[@]}" | sha256sum | cut -c1-16)
+          harness=$(git ls-files -s -- visual/scenes.json visual/hooks.mjs visual/host-hooks.sh visual/Dockerfile "${extra[@]}" | sha256sum | cut -c1-16)
           echo "key=visual-kit-base-$merge_base-$harness" >> "$GITHUB_OUTPUT"
           echo "Base render cache key: visual-kit-base-$merge_base-$harness"
 

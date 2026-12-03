@@ -45,7 +45,12 @@ start() {
     # The earlier report, without its marker and without an earlier run's "rendering" line.
     old=$(gh api "repos/$REPO/issues/comments/$id" --jq .body) || old=""
     old=$(printf '%s\n' "$old" | sed -e "\|^$MARK\$|d" -e "\|^$RUNNING\$|,/^> ⏳/d" -e '/^> _The report below is for the previous push._$/d')
-    put "$id" "$MARK"$'\n'"$running"$'\n'"> _The report below is for the previous push._"$'\n\n'"$old"
+    # Two pushes before the first report leave nothing to keep: no "previous push" note over an empty comment.
+    if [ -n "$(printf '%s' "$old" | tr -d '[:space:]')" ]; then
+      put "$id" "$MARK"$'\n'"$running"$'\n'"> _The report below is for the previous push._"$'\n\n'"$old"
+    else
+      put "$id" "$MARK"$'\n'"$running"
+    fi
   else
     put "" "$MARK"$'\n'"$running"
   fi

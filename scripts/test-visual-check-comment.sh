@@ -97,6 +97,13 @@ check "start twice: one marker" count "<!-- visual-kit:check -->" 1
 check "start twice: one previous-push note" count "previous push" 1
 check "start twice: the report is still there" has "Old report."
 
+fresh start-twice-no-report
+run MODE=start
+run MODE=start HEAD_SHA=bbbbbbb1234567
+check "two starts, no report: the newest commit" has "\`bbbbbbb\`"
+check "two starts, no report: no previous-push note" hasnt "previous push"
+check "two starts, no report: one rendering line" count "⏳ **Rendering**" 1
+
 fresh start-quoted
 # A collaborator quoting the marker is never edited; the bot makes its own comment.
 printf '<!-- visual-kit:check -->\nquoted by a human\n' > "$STATE/comments/302.alice"
