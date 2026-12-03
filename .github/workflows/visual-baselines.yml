@@ -5,9 +5,11 @@ name: Visual baselines
 # contributor does not need Docker locally. Always an explicit command, never on push. The caller wires the
 # triggers (`issue_comment` filtered to the command, and `workflow_dispatch` with a PR number).
 #
-# Who may use it: a commenter with write access, on an open pull request whose branch is in this repository.
-# Anything else is refused with a reply and no push. The PR head is pinned to the SHA seen at the start: the
-# push is a plain fast-forward on top of it and is rejected if the branch moved meanwhile.
+# Who may use it: a commenter with write access, on an open pull request whose branch is in this repository, or a
+# dispatch by this repository's own workflow token for a Dependabot pull request (a caller that regenerates a
+# visual-kit bump's baselines without a comment). Anything else is refused with a reply and no push. The PR head
+# is pinned to the SHA seen at the start: the push is a plain fast-forward on top of it and is rejected if the
+# branch moved meanwhile.
 #
 # It runs the PR's own `make visual-baseline` (PR code), so that step gets no token, and the checkout keeps no
 # credentials. The push uses GITHUB_TOKEN, whose pull_request runs GitHub then holds at `action_required`; with
@@ -107,11 +109,22 @@ jobs:
             gh pr comment "$n" --repo "$REPO" --body "**/update-baselines** was not run: $1" || true
             exit 0
           }
-          perm=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .permission 2>/dev/null || echo none)
-          case "$perm" in
-            admin|maintain|write) ;;
-            *) refuse "@$ACTOR needs write access to this repository." ;;
-          esac
+          if [ "$EVENT" = workflow_dispatch ] && { [ "$ACTOR" = "github-actions[bot]" ] || [ "$ACTOR" = "dependabot[bot]" ]; }; then
+            # A visual-kit bump: the caller's Dependabot trigger dispatches this with the workflow token, so the
+            # actor is a bot with no collaborator permission to look up. Only a workflow in this repository can
+            # dispatch with that token; it is accepted for a pull request Dependabot opened and nothing else.
+            author=$(gh api "repos/$REPO/pulls/$n" --jq .user.login 2>/dev/null || echo unknown)
+            [ "$author" = "dependabot[bot]" ] || refuse "@$ACTOR may only dispatch this for a Dependabot pull request."
+            # `[dependabot skip]` keeps Dependabot rebasing the branch: it force-pushes over this commit, and the
+            # caller's trigger dispatches a fresh regeneration for the rebased head.
+            echo "commit_suffix= [dependabot skip]" >> "$GITHUB_OUTPUT"
+          else
+            perm=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .permission 2>/dev/null || echo none)
+            case "$perm" in
+              admin|maintain|write) ;;
+              *) refuse "@$ACTOR needs write access to this repository." ;;
+            esac
+          fi
           pr=$(gh pr view "$n" --repo "$REPO" --json state,isCrossRepository,headRefName,headRefOid)
           [ "$(jq -r .state <<< "$pr")" = OPEN ] || refuse "the pull request is not open."
           [ "$(jq -r .isCrossRepository <<< "$pr")" = false ] || refuse "the pull request comes from a fork; a fork's code is not run with write access."
@@ -221,6 +234,7 @@ jobs:
           BRANCH: ${{ steps.gate.outputs.branch }}
           NUMBER: ${{ steps.gate.outputs.number }}
           PINNED_SHA: ${{ steps.gate.outputs.sha }}
+          COMMIT_SUFFIX: ${{ steps.gate.outputs.commit_suffix }}
           # The PR's code can write $HOME/.gitconfig: a planted core.hooksPath there would apply to the fresh repo too.
           GIT_CONFIG_GLOBAL: /dev/null
           GIT_CONFIG_NOSYSTEM: "1"
@@ -253,7 +267,7 @@ jobs:
             if [ "$ok" != true ]; then echo "::error::the patch touches '$file', outside the configured paths: refusing."; exit 1; fi
           done < <(git apply --numstat "$RUNNER_TEMP/baselines.patch")
           git apply --index "$RUNNER_TEMP/baselines.patch"
-          git commit -q -m "chore: update visual baselines"
+          git commit -q -m "chore: update visual baselines${COMMIT_SUFFIX}"
           # A plain push on top of the pinned SHA: rejected, not forced, if the branch moved in the meantime.
           git push -q "$remote" "HEAD:refs/heads/$BRANCH" || moved
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"

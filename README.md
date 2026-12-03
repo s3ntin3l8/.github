@@ -199,7 +199,7 @@ Feedback on the command, from the `ack` and `report` jobs (outside that group, s
 ### [Visual-Baselines](.github/workflows/visual-baselines.yml)
 `/update-baselines` on a pull request regenerates the repo's committed visual baselines in CI (the pinned visual-kit image, the environment the check renders in) and pushes them to the PR branch as one commit, so contributors need no local Docker. Explicit command only, never on push. PNGs that differ from the committed ones by no more than `max-diff-pixels` are left as they are, so the commit holds only real changes; non-PNG/JSON changes abort the run.
 
-- **Who:** a commenter with write access, on an open PR whose branch is in this repository. A fork PR, a closed PR or a commenter without write access is refused with a reply and no push. The PR head is pinned to the SHA seen at the start and the push is a plain fast-forward on top of it (rejected, not forced, if the branch moved).
+- **Who:** a commenter with write access, on an open PR whose branch is in this repository, or a dispatch by the repository's own workflow token (`github-actions[bot]`) for a PR Dependabot opened (see Visual-Kit-Bump-Baselines below). A fork PR, a closed PR or a commenter without write access is refused with a reply and no push. On a Dependabot PR the commit message ends in `[dependabot skip]`, so Dependabot keeps rebasing the branch over it. The PR head is pinned to the SHA seen at the start and the push is a plain fast-forward on top of it (rejected, not forced, if the branch moved).
 - **Caller permissions (required):** `contents: write`, `pull-requests: write`, `actions: write`. The PR's own `make visual-baseline` runs without any token; the push uses `GITHUB_TOKEN`, whose held `pull_request` runs the workflow approves itself for exactly the pushed commit (same mechanism and guards as Visual-Refresh).
 - **Inputs:** `pr-number` (for a dispatch), `target` (default `visual-baseline`), `paths` (default `visual/baselines`), `max-diff-pixels` (default `20`), `dockerfile` (default `visual/Dockerfile`), `python-version` / `node-version`, `timeout-minutes` (default `45`).
 
@@ -224,6 +224,28 @@ jobs:
     with:
       pr-number: ${{ inputs.pr }}
       node-version: "26"
+```
+
+### [Visual-Kit-Bump-Baselines](.github/workflows/visual-bump-baselines.yml)
+A Dependabot PR that bumps the pinned visual-kit image regenerates its own committed baselines: on its `opened`/`synchronize`/`reopened` events it dispatches the caller's Visual-Baselines workflow with the PR number, so the bump arrives with its baselines and the reviewer only skims the visual report. Nothing runs for anyone else's PR or push, including the baselines commit itself (pushed by `github-actions[bot]`), so it does not loop; when Dependabot rebases over that commit, the new head dispatches again.
+- **Caller:** `pull_request_target` filtered to `visual/Dockerfile`; the job checks out nothing and runs none of the PR's code, it only dispatches.
+- **Caller permissions (required):** `actions: write`.
+- **Inputs:** `workflow` (default `visual-baselines.yml`: the caller's Visual-Baselines workflow, which must accept a `pr` dispatch input).
+
+```yaml
+name: Visual-kit bump baselines
+on:
+  # zizmor flags pull_request_target; this job runs none of the PR's code and only dispatches.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    types: [opened, synchronize, reopened]
+    paths: [visual/Dockerfile]
+permissions: {}
+jobs:
+  dispatch:
+    if: github.actor == 'dependabot[bot]'
+    permissions:
+      actions: write
+    uses: s3ntin3l8/.github/.github/workflows/visual-bump-baselines.yml@main
 ```
 
 ### [Claude-Code](.github/workflows/claude-code.yml)
