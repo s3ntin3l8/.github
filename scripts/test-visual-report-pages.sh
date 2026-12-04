@@ -15,6 +15,8 @@ mkdir -p "$TMP/bin"
 cat > "$TMP/bin/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
+  "api repos/o/r/pulls?state=closed"*"&page=1 "*) [ ! -e "$STATE/closed-fails" ] || exit 1; cat "$STATE/closed" ;;
+  "api repos/o/r/pulls?state=closed"*) ;;
   "pr list "*) cat "$STATE/open" 2>/dev/null ;;
   *) echo "UNEXPECTED gh $*" >> "$STATE/log"; exit 1 ;;
 esac
@@ -28,7 +30,7 @@ fresh() {
   git init -q --bare "$STATE/remote.git"
   printf '<html>report %s</html>\n' "$1" > "$STATE/report/index.html"
   printf 'png' > "$STATE/report/head/a.desktop.dark.png"
-  printf '7\n' > "$STATE/open"
+  printf '7\n' > "$STATE/open"; : > "$STATE/closed"
 }
 publish() {
   env REPO=o/r GH_TOKEN=t BRANCH=visual-reports REMOTE="$STATE/remote.git" NO_PAGES_API=1 REPORT="$STATE/report" "$@" \
@@ -68,6 +70,31 @@ printf '8\n' > "$STATE/open"
 publish SLOT=pr-8
 check "prune: a closed PR's report is dropped" hasnt "pr-7/index.html"
 check "prune: the open one is there" has "pr-8/index.html"
+
+ago() { date -u -d "-$1 days" +%Y-%m-%dT%H:%M:%SZ; }
+
+fresh retention
+printf '7\n6\n5\n' > "$STATE/open"
+publish SLOT=pr-7
+publish SLOT=pr-6
+publish SLOT=pr-5
+printf '8\n' > "$STATE/open"
+printf '7 %s %s\n6 %s %s\n5 %s %s\n' "$(ago 1)" "$(ago 1)" "$(ago 10)" "$(ago 10)" "$(ago 40)" "$(ago 40)" > "$STATE/closed"
+publish SLOT=pr-8
+check "retention: a PR closed yesterday keeps its report" has "pr-7/index.html"
+check "retention: so does one closed 10 days ago" has "pr-6/index.html"
+check "retention: one closed 40 days ago is dropped" hasnt "pr-5/index.html"
+publish SLOT=pr-8 KEEP_CLOSED_DAYS=5
+check "retention: the window is configurable" hasnt "pr-6/index.html"
+check "retention: inside a shorter window still kept" has "pr-7/index.html"
+publish SLOT=pr-8 KEEP_CLOSED_DAYS=x
+check "retention: a non-numeric window is refused" rc 1
+
+fresh closed-unreadable
+publish SLOT=pr-7
+printf '8\n' > "$STATE/open"; touch "$STATE/closed-fails"
+publish SLOT=pr-8
+check "closed PRs unreadable, open readable: nothing is dropped" has "pr-7/index.html"
 
 fresh prune-unknown
 publish SLOT=pr-7

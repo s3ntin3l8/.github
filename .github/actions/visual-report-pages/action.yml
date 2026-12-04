@@ -1,7 +1,7 @@
 name: Visual report pages
 description: >
   Publishes a visual-kit report folder to the repository's GitHub Pages site, under `pr-<n>/` or `main/`, by rewriting
-  the `visual-reports` branch (one commit, no history) that Pages serves. Reports of closed pull requests are dropped.
+  the `visual-reports` branch (one commit, no history) that Pages serves. Reports of pull requests closed more than `keep-closed-days` ago are dropped.
 
 inputs:
   report-path:
@@ -10,6 +10,10 @@ inputs:
   slot:
     description: "`pr-<number>` or `main`."
     required: true
+  keep-closed-days:
+    description: "How many days a closed pull request's report stays published, so its comment's links and images keep working after the merge."
+    required: false
+    default: '30'
   branch:
     description: The branch Pages serves.
     required: false
@@ -30,6 +34,7 @@ runs:
         REPORT: ${{ inputs.report-path }}
         SLOT: ${{ inputs.slot }}
         BRANCH: ${{ inputs.branch }}
+        KEEP_CLOSED_DAYS: ${{ inputs.keep-closed-days }}
         REPO: ${{ github.repository }}
         GH_TOKEN: ${{ github.token }}
       run: bash "$GITHUB_ACTION_PATH/publish.sh"
