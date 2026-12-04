@@ -177,24 +177,49 @@ report() {
 # Scene names from a `<!-- visual-...: a, b -->` line: names only, anything else dropped; `none` means no scene.
 names_of() { printf '%s' "$1" | sed -E 's/<!--[[:space:]]*visual-[a-z:-]*:[[:space:]]*//; s/-->$//' | tr ',[:space:]' '\n' | grep -E '^[A-Za-z0-9._/-]+$' | grep -vx none | sort -u; }
 
+DRIFT_MARK='<!-- visual-kit:drift -->'
+
+# The bot's drift comment on a PR (one per PR, updated by later pushes), empty when there is none.
+drift_comment() {
+  local ids
+  ids=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+    --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$DRIFT_MARK\"))) | .id") || return 0
+  printf '%s' "${ids%%$'\n'*}"
+}
+
 drift() {
-  local json="$REPORT_PATH/summary.json" short=${COMMIT_SHA:0:7} changed declared="" sources=() id record found unexpected list body
+  local json="$REPORT_PATH/summary.json" short=${COMMIT_SHA:0:7} changed declared="" sources=() id comment record found unexpected list body
   output() { if [ -n "${GITHUB_OUTPUT:-}" ]; then printf '%s\n' "$1" >> "$GITHUB_OUTPUT"; fi; }
   note() { printf '%s\n' "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; say "$1"; }
-  output "drift=false"
-  if [ ! -f "$json" ]; then note "No report for \`$short\`: nothing to judge (see the check step)."; return 0; fi
-  changed=$(jq -r "[.entries[] | select(.result != \"same\") | $SCENE] | unique | .[]" "$json") || { say "unreadable report"; return 0; }
-  if [ -z "$changed" ]; then note "No scene changed in \`$short\` against its parent."; return 0; fi
+  # judged=true only once a verdict exists: the drift job reports "could not judge" for anything else.
+  judged() { output "judged=true"; output "drift=$1"; }
+  if [ ! -f "$json" ]; then note "No report for \`$short\`: drift could not be judged (see the check step)."; return 0; fi
+  changed=$(jq -r "[.entries[] | select(.result != \"same\") | $SCENE] | unique | .[]" "$json") || { note "Unreadable report: drift could not be judged."; return 0; }
+  if [ -z "$changed" ]; then note "No scene changed in \`$short\` against \`${PARENT_SHA:0:7}\`."; judged false; return 0; fi
   if [ -n "${DOCKERFILE:-}" ] && ! git diff --quiet "$PARENT_SHA" "$COMMIT_SHA" -- "$DOCKERFILE" 2>/dev/null; then
     note "\`$short\` changes the renderer ($DOCKERFILE): $(printf '%s\n' "$changed" | wc -l | tr -d ' ') scene(s) moved with it. Not judged as drift."
+    judged false
     return 0
   fi
   PR=$(gh api "repos/$REPO/commits/$COMMIT_SHA/pulls" --jq '[.[] | select(.merged_at != null)][0].number // empty' 2>/dev/null) || PR=""
   if [ -n "$PR" ] && [[ "$PR" =~ ^[0-9]+$ ]]; then
-    # What the PR's own check showed its reviewer (the record in its sticky comment).
+    # What the PR's own check showed its reviewer: the record in its sticky comment.
     id=$(sticky)
-    if [ -n "$id" ] && record=$(gh api "repos/$REPO/issues/comments/$id" --jq .body 2>/dev/null | grep -o -m1 -E "${RECORD}[^>]*-->"); then
-      declared=$(names_of "$record"); sources+=("its visual check")
+    if [ -n "$id" ]; then
+      comment=$(gh api "repos/$REPO/issues/comments/$id" --jq .body 2>/dev/null) || comment=""
+      if record=$(printf '%s\n' "$comment" | grep -o -m1 -E "${RECORD}[^>]*-->"); then
+        declared=$(names_of "$record"); sources+=("its visual check")
+      else
+        # Checked before checks recorded what they saw: its reviewer saw a report this run cannot read back.
+        note "\`$short\` (#$PR): its visual check predates the record of changed scenes, so drift is not judged for it. Changed: $(printf '%s\n' "$changed" | paste -sd, - | sed 's/,/, /g')."
+        judged false
+        return 0
+      fi
+    elif [ "$(gh pr view "$PR" --repo "$REPO" --json isCrossRepository --jq .isCrossRepository 2>/dev/null)" = true ]; then
+      # A fork's check never comments, so there is no record to read.
+      note "\`$short\` (#$PR) came from a fork, whose check posts no record: drift is not judged for it."
+      judged false
+      return 0
     fi
     # What the PR declared (its body, else the issues it closes).
     PR_BODY=$(gh pr view "$PR" --repo "$REPO" --json body --jq .body 2>/dev/null) || PR_BODY=""
@@ -206,17 +231,24 @@ drift() {
   unexpected=$(comm -23 <(printf '%s\n' "$changed" | sed '/^$/d' | sort -u) <(printf '%s\n' "$declared" | sed '/^$/d' | sort -u))
   if [ -z "$unexpected" ]; then
     note "\`$short\`: every changed scene was shown or declared by #$PR. No drift."
+    judged false
     return 0
   fi
   # shellcheck disable=SC2016 # literal backticks
   list=$(printf '%s\n' "$unexpected" | sed 's/.*/`&`/' | paste -sd, - | sed 's/,/, /g')
-  output "drift=true"
+  judged true
   output "scenes=$(printf '%s\n' "$unexpected" | paste -sd, -)"
   if [ -n "$PR" ]; then
-    local against="nothing (no visual check record and no visual-expect)"
+    local against="nothing: no visual check ran on it and it declared no visual-expect"
     if [ "${#sources[@]}" -gt 0 ]; then against=$(printf '%s\n' "${sources[@]}" | paste -sd'|' - | sed 's/|/ and /g'); fi
-    body="### ⚠️ Visual drift on \`main\` after this merge"$'\n\n'"Checked against its parent, \`$short\` changes $list, which this PR did not show or declare (compared with $against)."$'\n\n'"Usually another PR landed between this PR's last visual check and its merge and the two interact, or the change went in without a check. Look at the [report]($RUN_URL) (the \`visual-check-report\` artifact) and fix it, or say here why it is intended."
-    gh api "repos/$REPO/issues/$PR/comments" -f body="$body" --silent || say "could not comment on #$PR"
+    body="$DRIFT_MARK"$'\n'"### ⚠️ Visual drift on \`main\` after this merge"$'\n\n'"Checked against \`${PARENT_SHA:0:7}\`, \`$short\` changes $list, which this PR did not show or declare (compared with $against)."$'\n\n'"Usually another PR landed between this PR's last visual check and its merge and the two interact, or the change went in without a check. Look at the [report]($RUN_URL) (the \`visual-check-report\` artifact) and fix it, or say here why it is intended."
+    if [ -n "$UNREAD" ]; then body="$body"$'\n\n'"$(unread_line)"; fi
+    id=$(drift_comment)
+    if [ -n "$id" ]; then
+      gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" --silent || say "could not update the drift comment on #$PR"
+    else
+      gh api "repos/$REPO/issues/$PR/comments" -f body="$body" --silent || say "could not comment on #$PR"
+    fi
   else
     body="### ⚠️ Visual drift on \`main\`"$'\n\n'"\`$short\` changes $list and came from no merged pull request, so nothing declared it."
   fi

@@ -31,6 +31,9 @@ outputs:
   scenes:
     description: "drift: those scenes, comma-separated."
     value: ${{ steps.comment.outputs.scenes }}
+  judged:
+    description: "drift: `true` once a verdict exists (empty when there was nothing to judge, e.g. no report)."
+    value: ${{ steps.comment.outputs.judged }}
 
 runs:
   using: composite

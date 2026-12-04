@@ -32,7 +32,8 @@ case "$joined" in
     for f in "$STATE"/comments/*; do
       [ -e "$f" ] || continue
       name=$(basename "$f"); id=${name%%.*}; author=${name#*.}
-      [ "$author" = "github-actions[bot]" ] && head -n1 "$f" | grep -q -F -- "<!-- visual-kit:check -->" && echo "$id"
+      mark="<!-- visual-kit:check -->"; case "$joined" in *"visual-kit:drift"*) mark="<!-- visual-kit:drift -->" ;; esac
+      [ "$author" = "github-actions[bot]" ] && head -n1 "$f" | grep -q -F -- "$mark" && echo "$id"
     done ;;
   "api repos/"*"/issues/comments/"*" --jq .body")
     [ -e "$STATE/read-denied" ] && exit 1
@@ -44,6 +45,7 @@ case "$joined" in
     id=$((500 + $(find "$STATE/comments" -type f | wc -l)))
     val body > "$STATE/comments/$id.github-actions[bot]"; log "create $id" ;;
   "api repos/"*"/commits/"*"/pulls"*) cat "$STATE/commit_pr" 2>/dev/null ;;
+  "pr view "*"--json isCrossRepository"*) cat "$STATE/fork" 2>/dev/null || echo false ;;
   "pr view "*"--json body"*) [ -e "$STATE/pr_body" ] && cat "$STATE/pr_body" || exit 1 ;;
   "pr view "*"--json closingIssuesReferences"*) [ -e "$STATE/closes-denied" ] && exit 1; cat "$STATE/closes" 2>/dev/null ;;
   "issue view "*"--json body"*)
@@ -263,6 +265,7 @@ fresh drift-nothing
 summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"same"}]}'
 drift
 check "drift: nothing changed, no drift" out "drift=false"
+check "drift: nothing changed is a verdict" out "judged=true"
 check "drift: nothing changed, no comment" bash -c "! grep -q create '$STATE/log'"
 
 fresh drift-shown
@@ -289,12 +292,35 @@ printf '<!-- visual-expect: jobs, menu -->\n' > "$STATE/pr_body"
 drift
 check "drift: what the PR declared is not drift" out "drift=false"
 
-fresh drift-no-record
+fresh drift-no-check
 summary_json "$ENTRIES"
 echo 7 > "$STATE/commit_pr"
 drift
-check "drift: a PR without a check or a marker declared nothing" out "drift=true"
-check "drift: and the comment says so" bash -c "grep -l 'Visual drift' '$STATE'/comments/* | xargs grep -q 'no visual check record'"
+check "drift: a same-repo PR no check ran on, with no marker, declared nothing" out "drift=true"
+check "drift: and the comment says so" bash -c "grep -l 'Visual drift' '$STATE'/comments/* | xargs grep -q 'no visual check ran on it'"
+
+fresh drift-legacy
+summary_json "$ENTRIES"
+echo 7 > "$STATE/commit_pr"
+printf '<!-- visual-kit:check -->\n## Visual check\nAn older report, no record.\n' > "$STATE/comments/311.github-actions[bot]"
+drift
+check "drift: a PR checked before the record existed is not judged as drift" out "drift=false"
+check "drift: but judged" out "judged=true"
+check "drift: and the summary says why" said "predates the record"
+
+fresh drift-fork
+summary_json "$ENTRIES"
+echo 7 > "$STATE/commit_pr"; echo true > "$STATE/fork"
+drift
+check "drift: a fork PR (no record possible) is not judged as drift" out "drift=false"
+check "drift: and says so" said "came from a fork"
+
+fresh drift-twice
+summary_json "$ENTRIES"
+merged_pr "cards"
+drift
+drift
+check "drift: a second drifting push updates the one drift comment" bash -c "[ \$(grep -l 'Visual drift' '$STATE'/comments/* | wc -l) = 1 ] && grep -q '^edit ' '$STATE/log'"
 
 fresh drift-no-pr
 summary_json "$ENTRIES"
@@ -317,7 +343,8 @@ check "drift: and says so" said "changes the renderer"
 fresh drift-no-report
 rm "$STATE/report/summary.json"
 drift
-check "drift: no report, nothing judged" out "drift=false"
+check "drift: no report, not judged" bash -c "! grep -q judged '$STATE/out'"
+check "drift: and says it could not judge" said "could not be judged"
 
 echo "visual-check-comment: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
