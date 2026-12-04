@@ -84,6 +84,20 @@ jobs:
       - name: Run the visual-refresh status harness
         run: bash scripts/test-visual-refresh-status.sh
 
+      - name: Parse the composite actions
+        # actionlint checks workflows, not action.yml: a manifest that is not valid YAML only fails in a caller's run.
+        run: |
+          set -euo pipefail
+          # The venv the steps above built (pinned PyYAML): the runner's own python3 may not have it.
+          for f in .github/actions/*/action.yml .github/actions/*/action.yaml; do
+            [ -e "$f" ] || continue
+            "$RUNNER_TEMP/venv/bin/python3" -c '
+          import sys, yaml
+          d = yaml.safe_load(open(sys.argv[1]))
+          assert isinstance(d, dict) and d.get("name") and isinstance(d.get("runs"), dict) and d["runs"].get("using"), "needs name and runs.using"
+          ' "$f" || { echo "::error file=$f::not a valid action manifest"; exit 1; }
+          done
+
       - name: Run the visual-check comment harness
         run: bash scripts/test-visual-check-comment.sh
 

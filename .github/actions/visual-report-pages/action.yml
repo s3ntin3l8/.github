@@ -5,7 +5,7 @@ description: >
 
 inputs:
   report-path:
-    description: The report folder (visual-kit's `report/`: index.html with base/, head/ and diff/ next to it).
+    description: "The report folder (visual-kit's `report/`, with index.html and its base/, head/ and diff/ folders)."
     required: true
   slot:
     description: "`pr-<number>` or `main`."
