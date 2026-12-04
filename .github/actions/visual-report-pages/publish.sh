@@ -23,13 +23,28 @@ bad=$(find "$REPORT" -type f ! \( -name '*.html' -o -name '*.png' -o -name '*.js
 REPORT=$(cd "$REPORT" && pwd)
 REMOTE=${REMOTE:-https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git}
 
-# Pull requests whose reports stay: the open ones and those closed within KEEP_CLOSED_DAYS. A failed read drops nothing.
+# Pull requests whose reports stay: the open ones and those closed within KEEP_CLOSED_DAYS. A failed or partial read
+# drops nothing. The closed ones come from the pulls API sorted by last update (closing a PR updates it), read page by
+# page until a page reaches past the window; not from search, whose index can lag behind a merge minutes ago.
 KEEP_CLOSED_DAYS=${KEEP_CLOSED_DAYS:-30}
 [[ "$KEEP_CLOSED_DAYS" =~ ^[0-9]+$ ]] || die "keep-closed-days must be a whole number of days, not '$KEEP_CLOSED_DAYS'"
-since=$(date -u -d "-$KEEP_CLOSED_DAYS days" +%Y-%m-%d)
+since=$(date -u -d "-$KEEP_CLOSED_DAYS days" +%Y-%m-%dT%H:%M:%SZ)
+recently_closed() {
+  local page batch oldest
+  for page in $(seq 1 50); do
+    # One line per PR: number, closed_at, updated_at (ISO 8601 in UTC, so they compare as strings).
+    batch=$(gh api "repos/$REPO/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=$page" \
+      --jq '.[] | "\(.number) \(.closed_at) \(.updated_at)"') || return 1
+    [ -n "$batch" ] || return 0
+    awk -v s="$since" '$2 >= s { print $1 }' <<<"$batch"
+    oldest=$(tail -n 1 <<<"$batch" | awk '{ print $3 }')
+    if [[ "$oldest" < "$since" ]]; then return 0; fi
+  done
+  return 1 # over 5000 PRs updated inside the window: unsure, so keep everything
+}
 keep=""
 if ! keep=$(gh pr list --repo "$REPO" --state open --limit 1000 --json number --jq '.[].number' 2>/dev/null) ||
-  ! closed=$(gh pr list --repo "$REPO" --state closed --search "closed:>=$since" --limit 1000 --json number --jq '.[].number' 2>/dev/null); then
+  ! closed=$(recently_closed 2>/dev/null); then
   say "could not list the pull requests; keeping every report"
   keep=""; KEEP_ALL=1
 else
@@ -61,7 +76,7 @@ for attempt in 1 2 3 4 5; do
   fi
   for d in pr-*; do
     [ -d "$d" ] || continue
-    if [ -z "${KEEP_ALL:-}" ] && ! printf '%s\n' "$keep" | grep -qx "${d#pr-}"; then rm -rf "$d"; say "dropped $d (closed over $KEEP_CLOSED_DAYS days ago)"; fi
+    if [ -z "${KEEP_ALL:-}" ] && ! printf '%s\n' "$keep" | grep -qx "${d#pr-}"; then rm -rf "$d"; say "dropped $d (not in the open or recently closed pull requests)"; fi
   done
   rm -rf "$SLOT"
   cp -R "$REPORT" "$SLOT"
