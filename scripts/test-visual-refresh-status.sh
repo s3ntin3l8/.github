@@ -133,27 +133,27 @@ check "held: one last-refresh line" count pr_body "<!-- visual-refresh:last -->"
 check "held: says still current" has pr_body "Last checked: 2026-12-03 12:00 UTC from \`main\` @ 1111111: this PR still holds the current render"
 
 fresh report-unchanged
-run MODE=report LABEL=Baselines "${comment_env[@]}" RESULT=success REFRESH=false CMP_OUTCOME=jitter MAX_DIFF_PIXELS=20 \
+run MODE=report LABEL=PWA "${comment_env[@]}" RESULT=success REFRESH=false CMP_OUTCOME=jitter MAX_DIFF_PIXELS=20 \
   BASE_SHA=abcdef1234 ALLOWED=true
 check "no-op: PR body still records the check" has pr_body "no image differs by more than 20 px, so \`main\`'s committed images are current and this PR is no longer needed"
 check "no-op: +1" has log "react +1"
-check "no-op: status names the label" has comment "**Baselines** (by @alice, [run](https://x/runs/5)): ✅ \`main\` is already current"
+check "no-op: status names the label" has comment "**PWA** (by @alice, [run](https://x/runs/5)): ✅ \`main\` is already current"
 
 fresh report-two-jobs
 run MODE=report LABEL=Screenshots "${comment_env[@]}" RESULT=success REFRESH=true PUSHED=true BEYOND=2 PR=718 BASE_SHA=a
-run MODE=report LABEL=Baselines "${comment_env[@]}" RESULT=success REFRESH=false CMP_OUTCOME=unchanged BASE_SHA=a
-check "two jobs: one comment each" bash -c "[ \$(ls '$STATE/comments' | wc -l) = 2 ] && grep -q '4242:Screenshots' '$STATE/comment' && grep -q '4242:Baselines' '$STATE/comment'"
+run MODE=report LABEL=PWA "${comment_env[@]}" RESULT=success REFRESH=false CMP_OUTCOME=unchanged BASE_SHA=a
+check "two jobs: one comment each" bash -c "[ \$(ls '$STATE/comments' | wc -l) = 2 ] && grep -q '4242:Screenshots' '$STATE/comment' && grep -q '4242:PWA' '$STATE/comment'"
 
 # Two refreshes acknowledged at the same moment (a caller running them side by side): listing the comments is slow,
 # so both look before either creates. Each must still end with exactly one comment of its own, then update it.
 fresh race
 touch "$STATE/slow"
 run MODE=ack LABEL=Screenshots "${comment_env[@]}" &
-run MODE=ack LABEL=Baselines "${comment_env[@]}" &
+run MODE=ack LABEL=PWA "${comment_env[@]}" &
 wait
 rm "$STATE/slow"
 run MODE=report LABEL=Screenshots "${comment_env[@]}" RESULT=success REFRESH=true PUSHED=true BEYOND=1 PR=718 BASE_SHA=a
-run MODE=report LABEL=Baselines "${comment_env[@]}" RESULT=success REFRESH=false CMP_OUTCOME=unchanged BASE_SHA=a
+run MODE=report LABEL=PWA "${comment_env[@]}" RESULT=success REFRESH=false CMP_OUTCOME=unchanged BASE_SHA=a
 check "race: two comments, one per refresh" bash -c "[ \$(ls '$STATE/comments' | wc -l) = 2 ]"
 check "race: no acknowledgement left behind" hasnt comment "⏳"
 
@@ -165,7 +165,7 @@ check "command: named in the status comment" has comment "**/refresh-visuals** �
 # A sibling refresh of the same run is already running: this one waits behind it in the concurrency group.
 fresh sibling
 echo "https://x/runs/5/job/9" > "$STATE/jobs"
-run MODE=ack LABEL=Baselines "${comment_env[@]}"
+run MODE=ack LABEL=PWA "${comment_env[@]}"
 check "sibling: queued behind the running refresh job" has comment "queued behind [another refresh](https://x/runs/5/job/9)"
 
 fresh report-cancelled
