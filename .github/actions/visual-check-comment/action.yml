@@ -15,11 +15,28 @@ inputs:
     description: "report: add the committed-baselines hint (`true` / `false`)."
     required: false
     default: 'false'
+  parent-sha:
+    description: "drift: the parent commit the pushed commit was checked against."
+    required: false
+    default: ''
+  dockerfile:
+    description: "drift: the file that pins the visual-kit image; a commit that changes it is reported, not judged."
+    required: false
+    default: 'visual/Dockerfile'
+
+outputs:
+  drift:
+    description: "drift: `true` when a scene changed that the merged PR neither showed nor declared."
+    value: ${{ steps.comment.outputs.drift }}
+  scenes:
+    description: "drift: those scenes, comma-separated."
+    value: ${{ steps.comment.outputs.scenes }}
 
 runs:
   using: composite
   steps:
     - name: Comment
+      id: comment
       shell: bash
       env:
         MODE: ${{ inputs.mode }}
@@ -29,6 +46,9 @@ runs:
         PR: ${{ github.event.pull_request.number }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         PR_BODY: ${{ github.event.pull_request.body }}
+        COMMIT_SHA: ${{ github.sha }}
+        PARENT_SHA: ${{ inputs.parent-sha }}
+        DOCKERFILE: ${{ inputs.dockerfile }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         GH_TOKEN: ${{ github.token }}
       run: bash "$GITHUB_ACTION_PATH/comment.sh"

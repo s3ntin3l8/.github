@@ -43,6 +43,7 @@ case "$joined" in
   "api repos/"*"/issues/"*"/comments -f body="*)
     id=$((500 + $(find "$STATE/comments" -type f | wc -l)))
     val body > "$STATE/comments/$id.github-actions[bot]"; log "create $id" ;;
+  "api repos/"*"/commits/"*"/pulls"*) cat "$STATE/commit_pr" 2>/dev/null ;;
   "pr view "*"--json body"*) [ -e "$STATE/pr_body" ] && cat "$STATE/pr_body" || exit 1 ;;
   "pr view "*"--json closingIssuesReferences"*) [ -e "$STATE/closes-denied" ] && exit 1; cat "$STATE/closes" 2>/dev/null ;;
   "issue view "*"--json body"*)
@@ -238,6 +239,85 @@ touch "$STATE/read-denied"
 run MODE=start
 check "start, comment unreadable: left as it is" has "Keep me."
 check "start, comment unreadable: not rewritten" hasnt "Rendering"
+
+
+# ── report: the record of what the check saw ───────────────────────────────
+fresh record
+summary_json "$ENTRIES"
+run MODE=report
+check "record: lists the changed scenes" has "<!-- visual-kit:changed: cards, jobs, menu -->"
+fresh record-none
+summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"same"}]}'
+run MODE=report
+check "record: none" has "<!-- visual-kit:changed: none -->"
+
+# ── drift ──────────────────────────────────────────────────────────────────
+# The merged PR's sticky comment, as its last check left it.
+merged_pr() { echo 7 > "$STATE/commit_pr"; printf '<!-- visual-kit:check -->\n## Visual check\n<!-- visual-kit:changed: %s -->\n' "$1" > "$STATE/comments/310.github-actions[bot]"; }
+drift() { : > "$STATE/out"; : > "$STATE/summary"; run MODE=drift PR= COMMIT_SHA=c0ffee1234567 PARENT_SHA=deadbeef DOCKERFILE= GITHUB_OUTPUT="$STATE/out" GITHUB_STEP_SUMMARY="$STATE/summary" "$@"; }
+out() { grep -qx -- "$1" "$STATE/out"; }
+posted() { grep -q "create" "$STATE/log"; }
+said() { grep -q -F -- "$1" "$STATE/summary"; }
+
+fresh drift-nothing
+summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"same"}]}'
+drift
+check "drift: nothing changed, no drift" out "drift=false"
+check "drift: nothing changed, no comment" bash -c "! grep -q create '$STATE/log'"
+
+fresh drift-shown
+summary_json "$ENTRIES"
+merged_pr "cards, jobs, menu"
+drift
+check "drift: everything the PR's check showed is not drift" out "drift=false"
+check "drift: and nothing is posted" bash -c "! grep -q create '$STATE/log'"
+
+fresh drift-interaction
+summary_json "$ENTRIES"
+merged_pr "cards"
+drift
+check "drift: a scene the PR never showed is drift" out "drift=true"
+check "drift: names the scenes" out "scenes=jobs,menu"
+check "drift: comments on the merged PR" posted
+check "drift: the comment names them" bash -c "grep -l 'Visual drift' '$STATE'/comments/* | xargs grep -q -F '\`jobs\`, \`menu\`'"
+check "drift: the job summary too" said "Visual drift"
+
+fresh drift-declared
+summary_json "$ENTRIES"
+merged_pr "cards"
+printf '<!-- visual-expect: jobs, menu -->\n' > "$STATE/pr_body"
+drift
+check "drift: what the PR declared is not drift" out "drift=false"
+
+fresh drift-no-record
+summary_json "$ENTRIES"
+echo 7 > "$STATE/commit_pr"
+drift
+check "drift: a PR without a check or a marker declared nothing" out "drift=true"
+check "drift: and the comment says so" bash -c "grep -l 'Visual drift' '$STATE'/comments/* | xargs grep -q 'no visual check record'"
+
+fresh drift-no-pr
+summary_json "$ENTRIES"
+drift
+check "drift: a commit from no PR is drift" out "drift=true"
+check "drift: with no PR to comment on" bash -c "! grep -q create '$STATE/log'"
+check "drift: but in the job summary" said "came from no merged pull request"
+
+fresh drift-renderer
+summary_json "$ENTRIES"
+repo="$STATE/repo"; mkdir -p "$repo/visual"; git -C "$repo" init -q
+echo 'FROM kit:1' > "$repo/visual/Dockerfile"; git -C "$repo" add -A; git -C "$repo" -c user.name=t -c user.email=t@t commit -qm one
+p1=$(git -C "$repo" rev-parse HEAD)
+echo 'FROM kit:2' > "$repo/visual/Dockerfile"; git -C "$repo" -c user.name=t -c user.email=t@t commit -qam two
+p2=$(git -C "$repo" rev-parse HEAD)
+(cd "$repo" && drift COMMIT_SHA="$p2" PARENT_SHA="$p1" DOCKERFILE=visual/Dockerfile)
+check "drift: a renderer bump is reported, not judged" out "drift=false"
+check "drift: and says so" said "changes the renderer"
+
+fresh drift-no-report
+rm "$STATE/report/summary.json"
+drift
+check "drift: no report, nothing judged" out "drift=false"
 
 echo "visual-check-comment: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
