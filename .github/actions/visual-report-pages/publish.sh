@@ -4,10 +4,11 @@
 # Pages serves BRANCH (`visual-reports`): `pr-<n>/` per open pull request, `main/` for the default branch's latest push,
 # an index, and `.nojekyll`. Each publish rewrites the branch as one parentless commit (force-pushed with a lease on the
 # commit it read, retried when another publish won the race), so it never grows a history. Reports of pull requests
-# that are no longer open are dropped on the way. Only static files are published: the report is produced by the
+# closed more than KEEP_CLOSED_DAYS ago are dropped on the way: a merged PR's comment keeps working links and images
+# for a while after the merge. Only static files are published: the report is produced by the
 # pull request's code, so anything but HTML, PNG, JSON, Markdown, CSS and text (or a symlink) is refused.
 #
-# Environment: REPORT, SLOT, BRANCH, REPO, GH_TOKEN; tests: REMOTE (a local repository instead of GitHub), NO_PAGES_API.
+# Environment: REPORT, SLOT, BRANCH, REPO, GH_TOKEN, KEEP_CLOSED_DAYS (default 30); tests: REMOTE (a local repository instead of GitHub), NO_PAGES_API.
 set -euo pipefail
 
 say() { echo "visual-report-pages: $*"; }
@@ -22,11 +23,17 @@ bad=$(find "$REPORT" -type f ! \( -name '*.html' -o -name '*.png' -o -name '*.js
 REPORT=$(cd "$REPORT" && pwd)
 REMOTE=${REMOTE:-https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git}
 
-# Open pull requests, to drop the others' reports. A failed read drops nothing.
-open=""
-if ! open=$(gh pr list --repo "$REPO" --state open --limit 1000 --json number --jq '.[].number' 2>/dev/null); then
-  say "could not list the open pull requests; keeping every report"
-  open=""; KEEP_ALL=1
+# Pull requests whose reports stay: the open ones and those closed within KEEP_CLOSED_DAYS. A failed read drops nothing.
+KEEP_CLOSED_DAYS=${KEEP_CLOSED_DAYS:-30}
+[[ "$KEEP_CLOSED_DAYS" =~ ^[0-9]+$ ]] || die "keep-closed-days must be a whole number of days, not '$KEEP_CLOSED_DAYS'"
+since=$(date -u -d "-$KEEP_CLOSED_DAYS days" +%Y-%m-%d)
+keep=""
+if ! keep=$(gh pr list --repo "$REPO" --state open --limit 1000 --json number --jq '.[].number' 2>/dev/null) ||
+  ! closed=$(gh pr list --repo "$REPO" --state closed --search "closed:>=$since" --limit 1000 --json number --jq '.[].number' 2>/dev/null); then
+  say "could not list the pull requests; keeping every report"
+  keep=""; KEEP_ALL=1
+else
+  keep=$(printf '%s\n%s\n' "$keep" "$closed")
 fi
 
 index() {
@@ -54,7 +61,7 @@ for attempt in 1 2 3 4 5; do
   fi
   for d in pr-*; do
     [ -d "$d" ] || continue
-    if [ -z "${KEEP_ALL:-}" ] && ! printf '%s\n' "$open" | grep -qx "${d#pr-}"; then rm -rf "$d"; say "dropped $d (no longer open)"; fi
+    if [ -z "${KEEP_ALL:-}" ] && ! printf '%s\n' "$keep" | grep -qx "${d#pr-}"; then rm -rf "$d"; say "dropped $d (closed over $KEEP_CLOSED_DAYS days ago)"; fi
   done
   rm -rf "$SLOT"
   cp -R "$REPORT" "$SLOT"

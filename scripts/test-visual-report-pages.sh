@@ -15,6 +15,7 @@ mkdir -p "$TMP/bin"
 cat > "$TMP/bin/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
+  *"--state closed"*) echo "$*" >> "$STATE/closed-args"; cat "$STATE/closed" 2>/dev/null ;;
   "pr list "*) cat "$STATE/open" 2>/dev/null ;;
   *) echo "UNEXPECTED gh $*" >> "$STATE/log"; exit 1 ;;
 esac
@@ -28,7 +29,7 @@ fresh() {
   git init -q --bare "$STATE/remote.git"
   printf '<html>report %s</html>\n' "$1" > "$STATE/report/index.html"
   printf 'png' > "$STATE/report/head/a.desktop.dark.png"
-  printf '7\n' > "$STATE/open"
+  printf '7\n' > "$STATE/open"; : > "$STATE/closed"
 }
 publish() {
   env REPO=o/r GH_TOKEN=t BRANCH=visual-reports REMOTE="$STATE/remote.git" NO_PAGES_API=1 REPORT="$STATE/report" "$@" \
@@ -68,6 +69,17 @@ printf '8\n' > "$STATE/open"
 publish SLOT=pr-8
 check "prune: a closed PR's report is dropped" hasnt "pr-7/index.html"
 check "prune: the open one is there" has "pr-8/index.html"
+
+fresh retention
+publish SLOT=pr-7
+printf '8\n' > "$STATE/open"; printf '7\n' > "$STATE/closed"
+publish SLOT=pr-8
+check "retention: a recently closed PR's report stays" has "pr-7/index.html"
+check "retention: asks for PRs closed in the last 30 days" grep -q "closed:>=$(date -u -d '-30 days' +%Y-%m-%d)" "$STATE/closed-args"
+publish SLOT=pr-8 KEEP_CLOSED_DAYS=5
+check "retention: the window is configurable" grep -q "closed:>=$(date -u -d '-5 days' +%Y-%m-%d)" "$STATE/closed-args"
+publish SLOT=pr-8 KEEP_CLOSED_DAYS=x
+check "retention: a non-numeric window is refused" rc 1
 
 fresh prune-unknown
 publish SLOT=pr-7
