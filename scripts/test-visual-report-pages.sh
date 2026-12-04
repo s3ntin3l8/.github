@@ -128,5 +128,35 @@ rm "$STATE/report/index.html"
 publish SLOT=pr-7
 check "no index.html: refused" rc 1
 
+fresh shots
+printf 'png' > "$STATE/report/head/a.phone.light.png"
+printf 'png' > "$STATE/report/head/b-c.desktop.dark.png"
+mkdir -p "$STATE/report/base"; printf 'png' > "$STATE/report/base/zz.desktop.dark.png"
+publish SLOT=pr-7
+page() { git --git-dir="$STATE/remote.git" show visual-reports:pr-7/shots.html; }
+check "shots: a page per slot" has "pr-7/shots.html"
+check "shots: every head shot" bash -c "$(declare -f page); [ \$(page | grep -c '<figure>') = 3 ]"
+check "shots: grouped by scene" bash -c "$(declare -f page); page | grep -q '<h2 id=\"b-c\">b-c</h2>'"
+check "shots: one heading per scene" bash -c "$(declare -f page); [ \$(page | grep -c '<h2 id=\"a\">') = 1 ]"
+check "shots: head, not base" bash -c "$(declare -f page); ! page | grep -q zz.desktop"
+check "shots: the variant as caption" bash -c "$(declare -f page); page | grep -q '<figcaption>phone.light</figcaption>'"
+check "shots: linked from the index" bash -c "git --git-dir='$STATE/remote.git' show visual-reports:index.html | grep -q 'href=\"pr-7/shots.html\"'"
+
+fresh shots-base-only
+rm -rf "$STATE/report/head"; mkdir -p "$STATE/report/base"; printf 'png' > "$STATE/report/base/old.desktop.dark.png"
+publish SLOT=pr-7
+check "shots: the base when there is no head" bash -c "$(declare -f page); page | grep -q 'src=\"base/old.desktop.dark.png\"'"
+
+fresh shots-backfill
+publish SLOT=pr-7
+# A slot published before shots.html existed: drop its page from the branch, as an old publish left it.
+old=$(mktemp -d); git clone -q -b visual-reports "$STATE/remote.git" "$old" 2>/dev/null
+rm "$old/pr-7/shots.html"; git -C "$old" -c user.name=t -c user.email=t@t commit -qam "old slot"; git -C "$old" push -q origin visual-reports
+printf '7\n8\n' > "$STATE/open"
+publish SLOT=pr-8
+check "shots: an older slot gets its page on the next publish" has "pr-7/shots.html"
+check "shots: and the new slot its own" has "pr-8/shots.html"
+rm -rf "$old"
+
 echo "visual-report-pages: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

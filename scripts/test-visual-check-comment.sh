@@ -270,6 +270,27 @@ check "drift: comments on the merged PR" posted
 check "drift: the comment names them" bash -c "grep -l 'Visual drift' '$STATE'/comments/* | xargs grep -q -F '\`jobs\`, \`menu\`'"
 check "drift: the job summary too" said "Visual drift"
 
+fresh drift-detail
+summary_json '{"entries":[
+  {"file":"jobs.desktop.dark.png","scene":"jobs","result":"changed","element":{"label":"listitem \"Case 1\" (li.case) | <b>@x</b>"},"text":{"lines":["- 4 running","+ 2 running ```oops"],"more":0}},
+  {"file":"menu.desktop.dark.png","scene":"menu","result":"changed"},
+  {"file":"cards.desktop.dark.png","scene":"cards","result":"changed"}]}'
+merged_pr "cards"
+drift
+dc() { grep -l 'Visual drift' "$STATE"/comments/* | xargs cat; }
+dc > "$STATE/drift-comment"
+dhas() { grep -q -F -- "$1" "$STATE/drift-comment"; }
+dline() { grep -q -x -F -- "$1" "$STATE/drift-comment"; }
+fences() { [ $(( $(grep -c '^```' "$1") % 2 )) = 0 ]; }
+check "drift detail: a section" dhas "#### What changed"
+# shellcheck disable=SC2016 # literal backticks
+check "drift detail: the scene, shot and element (inert)" dhas '**`jobs`** (`jobs.desktop.dark.png`), in `listitem "Case 1" (li.case)  bx/b`'
+check "drift detail: the text diff in a block" dline "- 4 running"
+check "drift detail: no backtick can close the block" dline "+ 2 running '''oops"
+check "drift detail: balanced blocks" fences "$STATE/drift-comment"
+check "drift detail: a scene without data gets no entry" bash -c "! grep -q -F '**\`menu\`**' '$STATE/drift-comment'"
+check "drift detail: in the job summary too" said "#### What changed"
+
 fresh drift-declared
 summary_json "$ENTRIES"
 merged_pr "cards"
@@ -347,7 +368,7 @@ fresh gallery
 summary_json "$ENTRIES"
 sticky_report
 run MODE=gallery PAGES_URL=$GURL RUN_ID=5
-check "gallery: links the published report" has "### Changed shots ([browse the full report]($GURL))"
+check "gallery: links the published report and all shots" has "### Changed shots ([browse the full report]($GURL) · [all shots](${GURL}shots.html))"
 check "gallery: a changed shot shows base, head and diff" has "<img src=\"${GURL}diff/cards.desktop.dark.png?v=5\" width=\"220\">"
 check "gallery: a new shot has no base" bash -c "grep -F 'jobs.desktop.dark.png\` (new) | — |' '$STATE/comments/320.github-actions[bot]' >/dev/null"
 check "gallery: above the report's closing line" bash -c "awk '/visual-kit:gallery -->/{g=NR} /^\[Full report/{f=NR} END{exit !(g && f && g < f)}' '$STATE/comments/320.github-actions[bot]'"
@@ -387,8 +408,35 @@ fresh gallery-nothing-changed
 summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"same"}]}'
 sticky_report
 run MODE=gallery PAGES_URL=$GURL
-check "gallery, nothing changed: only the link" has "[Browse the full report]($GURL)"
+check "gallery, nothing changed: only the links" has "[Browse the full report]($GURL) · [all shots](${GURL}shots.html)"
 check "gallery, nothing changed: no table" hasnt "### Changed shots"
+
+fresh gallery-label
+summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"changed","element":{"label":"button \"Save\" | [x](https://evil.example)`<script>"}},{"file":"b.desktop.dark.png","scene":"b","result":"changed"}]}'
+sticky_report
+run MODE=gallery PAGES_URL=$GURL
+# shellcheck disable=SC2016 # literal backticks
+check "gallery: names the element" has '`a.desktop.dark.png` (changed)<br>in `button "Save"  x(https://evil.example)script`'
+# shellcheck disable=SC2016 # literal backticks
+check "gallery: no element, no line" has '| `b.desktop.dark.png` (changed) |'
+check "gallery: the label cannot break the table or the code span" hasnt "<script>"
+
+fresh report-cut-in-block
+{ printf '## Visual check\n\n```diff\n'; head -c 61000 /dev/zero | tr '\0' 'x'; printf '\n```\n'; } > "$STATE/report/summary.md"
+run MODE=report
+bot > "$STATE/sticky"
+check "cut inside a block: the block is closed" fences "$STATE/sticky"
+check "cut inside a block: the note is outside it" has "_(summary truncated; the full report is in the artifact)_"
+
+fresh report-cut-in-long-fence
+{ printf '## Visual check\n\n````diff\n- a ``` b\n'; head -c 61000 /dev/zero | tr '\0' 'x'; printf '\n````\n'; } > "$STATE/report/summary.md"
+run MODE=report
+check "cut inside a 4-backtick block: closed with four" bash -c "grep -B2 -F '_(summary truncated' '$STATE'/comments/*.github-actions* | grep -qx '\`\`\`\`'"
+
+fresh report-cut-after-closed-block
+{ printf '## Visual check\n\n```diff\n- a\n```\n\n'; head -c 61000 /dev/zero | tr '\0' 'x'; printf '\n'; } > "$STATE/report/summary.md"
+run MODE=report
+check "cut after a closed block: nothing added" bash -c "[ \$(grep -c '^\`\`\`' \"$STATE\"/comments/*.github-actions*) = 2 ]"
 
 echo "visual-check-comment: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
