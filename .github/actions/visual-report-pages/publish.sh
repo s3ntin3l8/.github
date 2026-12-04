@@ -51,12 +51,46 @@ else
   keep=$(printf '%s\n%s\n' "$keep" "$closed")
 fi
 
+# shots.html: every shot of the slot's head render (the base's when there is no head), grouped by scene, so a slot
+# shows how the app looks and not only what changed. Only file names matching the shot pattern are listed.
+shots() {
+  local where=$1 dir="" f scene caption last="" n=0
+  for d in head base; do
+    if [ -n "$(find "$where/$d" -maxdepth 1 -name '*.png' -print -quit 2>/dev/null)" ]; then dir=$d; break; fi
+  done
+  {
+    printf '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">\n'
+    printf '<title>All shots: %s</title>\n' "$where"
+    printf '<style>body{font:14px system-ui;background:#0f1115;color:#e6e6e6;margin:24px}a{color:#8ab4f8}'
+    printf 'h2{font-size:15px;margin:28px 0 8px}.g{display:flex;flex-wrap:wrap;gap:12px}'
+    printf 'figure{margin:0;width:260px}img{width:100%%;border:1px solid #2a2f37}figcaption{color:#8a8f98;font-size:12px}</style>\n'
+    printf '<h1>All shots <small>(%s)</small></h1>\n<p><a href="./">Changes</a> · <a href="../">All reports</a></p>\n' "$where"
+    if [ -z "$dir" ]; then printf '<p>No shots in this report.</p>\n'; fi
+    if [ -n "$dir" ]; then
+      while IFS= read -r f; do
+        [[ "$f" =~ ^[A-Za-z0-9._-]+\.png$ ]] || continue
+        scene=$(sed -E 's/\.[^.]+\.[^.]+\.png$//; s/\.png$//' <<<"$f")
+        if [ "$scene" != "$last" ]; then
+          [ -z "$last" ] || printf '</div>\n'
+          printf '<h2 id="%s">%s</h2>\n<div class="g">\n' "$scene" "$scene"; last=$scene
+        fi
+        caption=${f#"$scene".}; caption=${caption%.png}
+        printf '<figure><a href="%s/%s"><img loading="lazy" src="%s/%s" alt="%s"></a><figcaption>%s</figcaption></figure>\n' \
+          "$dir" "$f" "$dir" "$f" "$f" "$caption"
+        n=$((n + 1))
+      done < <(cd "$where/$dir" && find . -maxdepth 1 -name '*.png' -printf '%f\n' | LC_ALL=C sort)
+      [ -z "$last" ] || printf '</div>\n'
+    fi
+  } > "$where/shots.html"
+  say "$where/shots.html: $n shots"
+}
+
 index() {
   {
     printf '<!doctype html><meta charset="utf-8"><title>Visual reports</title>\n<h1>Visual reports</h1>\n<ul>\n'
     for d in main pr-*; do
       [ -d "$d" ] || continue
-      printf '<li><a href="%s/">%s</a></li>\n' "$d" "$d"
+      printf '<li><a href="%s/">%s</a> · <a href="%s/shots.html">all shots</a></li>\n' "$d" "$d" "$d"
     done
     printf '</ul>\n'
   } > index.html
@@ -80,6 +114,7 @@ for attempt in 1 2 3 4 5; do
   done
   rm -rf "$SLOT"
   cp -R "$REPORT" "$SLOT"
+  shots "$SLOT"
   touch .nojekyll
   index
   git checkout -q --orphan publish

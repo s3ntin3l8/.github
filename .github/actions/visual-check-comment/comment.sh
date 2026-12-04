@@ -71,6 +71,14 @@ start() {
 # The scene a summary.json entry belongs to: `.scene` (visual-kit 0.5+) or the check profile's `scene.vp.scheme.png`.
 SCENE='(.scene // (.file | sub("\\.[^.]+\\.[^.]+\\.png$"; "")))'
 
+# visual-kit 0.7+: the element a changed entry names, as inert text for a code span. The label comes from the page the
+# PR renders, so only plain characters survive (no backtick, pipe, angle bracket or newline), cut to 80.
+LABEL='((.element.label // "") | tostring | gsub("[^A-Za-z0-9 ._:#()\"'"'"'/,+=-]"; "") | .[0:80])'
+
+# visual-kit 0.7+: a changed entry's text diff as at most 12 lines of at most 120 characters, inert inside a ``` block
+# (a backtick becomes a quote, so no line can close the block).
+TEXT='([(.text.lines // [])[] | tostring | gsub("`"; "'"'"'") | gsub("[\r\n]"; " ") | .[0:120]] | .[0:12])'
+
 # The first `<!-- visual-expect: ... -->` in a text, empty when there is none.
 marker() { printf '%s\n' "$1" | tr -d '\r' | grep -o -m1 -E '<!--[[:space:]]*visual-expect:[^>]*-->'; }
 
@@ -145,6 +153,8 @@ report() {
     # the cut may have split (iconv -c still exits 1 on an incomplete tail; the valid prefix is what we want).
     body=$(head -c 60000 "$summary" | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || true)
     if [ "$(wc -c < "$summary")" -gt 60000 ]; then
+      # A cut inside a ``` block (visual-kit 0.7+ puts text diffs in them) would turn the rest of the comment into code.
+      if [ $(( $(printf '%s\n' "$body" | grep -c '^```') % 2 )) = 1 ]; then body="$body"$'\n''```'; fi
       body="$body"$'\n\n'"_(summary truncated; the full report is in the artifact)_"
     fi
   else
@@ -179,6 +189,25 @@ drift_comment() {
   ids=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
     --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$DRIFT_MARK\"))) | .id") || return 0
   printf '%s' "${ids%%$'\n'*}"
+}
+
+# visual-kit 0.7+: what changed in each drifted scene (its first changed shot that recorded something): the element
+# and the text diff. At most DRIFT_DETAIL_MAX scenes; nothing for reports without that data.
+DRIFT_DETAIL_MAX=${DRIFT_DETAIL_MAX:-5}
+drift_detail() {
+  local json=$1 scenes=$2 scene n=0 out="" entry file label lines
+  while IFS= read -r scene; do
+    [ -n "$scene" ] || continue
+    entry=$(jq -c --arg s "$scene" "[.entries[] | select(.result == \"changed\" and $SCENE == \$s) | {file, label: $LABEL, lines: $TEXT} | select(.label != \"\" or (.lines | length) > 0)][0] // empty" "$json" 2>/dev/null) || entry=""
+    [ -n "$entry" ] || continue
+    n=$((n + 1)); [ "$n" -le "$DRIFT_DETAIL_MAX" ] || break
+    file=$(jq -r .file <<<"$entry"); label=$(jq -r .label <<<"$entry"); lines=$(jq -r '.lines[]' <<<"$entry")
+    [[ "$file" =~ ^[A-Za-z0-9._-]+\.png$ ]] || file=""
+    out="$out"$'\n'"**\`$scene\`**${file:+ (\`$file\`)}${label:+, in \`$label\`}"
+    [ -z "$lines" ] || out="$out"$'\n\n''```diff'$'\n'"$lines"$'\n''```'
+    out="$out"$'\n'
+  done <<<"$scenes"
+  [ -z "$out" ] || printf '#### What changed\n%s' "$out"
 }
 
 drift() {
@@ -235,10 +264,13 @@ drift() {
   list=$(printf '%s\n' "$unexpected" | sed 's/.*/`&`/' | paste -sd, - | sed 's/,/, /g')
   judged true
   output "scenes=$(printf '%s\n' "$unexpected" | paste -sd, -)"
+  local detail
+  detail=$(drift_detail "$json" "$unexpected")
   if [ -n "$PR" ]; then
     local against="nothing: no visual check ran on it and it declared no visual-expect"
     if [ "${#sources[@]}" -gt 0 ]; then against=$(printf '%s\n' "${sources[@]}" | paste -sd'|' - | sed 's/|/ and /g'); fi
     body="$DRIFT_MARK"$'\n'"### ⚠️ Visual drift on \`main\` after this merge"$'\n\n'"Checked against \`${PARENT_SHA:0:7}\`, \`$short\` changes $list, which this PR did not show or declare (compared with $against)."$'\n\n'"Usually another PR landed between this PR's last visual check and its merge and the two interact, or the change went in without a check. Look at the [report]($RUN_URL) (the \`visual-check-report\` artifact) and fix it, or say here why it is intended."
+    [ -z "$detail" ] || body="$body"$'\n\n'"$detail"
     if [ -n "$UNREAD" ]; then body="$body"$'\n\n'"$(unread_line)"; fi
     id=$(drift_comment)
     if [ -n "$id" ]; then
@@ -248,6 +280,7 @@ drift() {
     fi
   else
     body="### ⚠️ Visual drift on \`main\`"$'\n\n'"\`$short\` changes $list and came from no merged pull request, so nothing declared it."
+    [ -z "$detail" ] || body="$body"$'\n\n'"$detail"
   fi
   printf '%s\n' "$body" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
   say "drift in $short: $list"
@@ -266,9 +299,9 @@ gallery() {
   body=$(gh api "repos/$REPO/issues/comments/$id" --jq .body) || { say "could not read comment $id"; return 0; }
   v="?v=${RUN_ID:-0}"
   # Changed shots first, then new and removed ones; file names only from the report, checked against a strict pattern.
-  rows=$(jq -r '[.entries[] | select(.result != "same")] | sort_by(if .result == "changed" then 0 else 1 end) | .[] | "\(.result)\t\(.file)"' "$json") || rows=""
+  rows=$(jq -r "[.entries[] | select(.result != \"same\")] | sort_by(if .result == \"changed\" then 0 else 1 end) | .[] | \"\\(.result)\\t\\(.file)\\t\\($LABEL)\"" "$json") || rows=""
   n=0; block=""
-  while IFS=$'\t' read -r result file; do
+  while IFS=$'\t' read -r result file label; do
     [ -n "$file" ] || continue
     [[ "$file" =~ ^[A-Za-z0-9._-]+\.png$ ]] || continue
     # The report comes from the PR's code: only the results it can have reach the comment.
@@ -279,14 +312,16 @@ gallery() {
     [ "$result" = new ] || base="<a href=\"${PAGES_URL}base/$file\"><img src=\"${PAGES_URL}base/$file$v\" width=\"220\"></a>"
     [ "$result" = removed ] || head="<a href=\"${PAGES_URL}head/$file\"><img src=\"${PAGES_URL}head/$file$v\" width=\"220\"></a>"
     [ "$result" != changed ] || diff="<a href=\"${PAGES_URL}diff/$file\"><img src=\"${PAGES_URL}diff/$file$v\" width=\"220\"></a>"
-    block="$block"$'\n'"| \`$file\` ($result) | $base | $head | $diff |"
+    local what="\`$file\` ($result)"
+    [ -z "$label" ] || what="$what<br>in \`$label\`"
+    block="$block"$'\n'"| $what | $base | $head | $diff |"
   done <<< "$rows"
   more=""
   if [ "$n" -gt "$GALLERY_MAX" ]; then more=$'\n\n'"_and $((n - GALLERY_MAX)) more in the report._"; fi
   if [ "$n" -eq 0 ]; then
-    block="$GALLERY"$'\n'"[Browse the full report](${PAGES_URL})"$'\n'"$GALLERY_END"
+    block="$GALLERY"$'\n'"[Browse the full report](${PAGES_URL}) · [all shots](${PAGES_URL}shots.html)"$'\n'"$GALLERY_END"
   else
-    block="$GALLERY"$'\n'"### Changed shots ([browse the full report](${PAGES_URL}))"$'\n\n'"| shot | base | head | diff |"$'\n'"| --- | --- | --- | --- |$block$more"$'\n'"$GALLERY_END"
+    block="$GALLERY"$'\n'"### Changed shots ([browse the full report](${PAGES_URL}) · [all shots](${PAGES_URL}shots.html))"$'\n\n'"| shot | base | head | diff |"$'\n'"| --- | --- | --- | --- |$block$more"$'\n'"$GALLERY_END"
   fi
   # Drop an earlier gallery, then put this one just above the report's closing link line.
   body=$(printf '%s\n' "$body" | sed "\|^$GALLERY\$|,\|^$GALLERY_END\$|d")
