@@ -70,8 +70,8 @@ on:
       json-paths:
         description: >-
           With `allow-json`: the only folders (space-separated, a subset of `paths`) where a changed `*.json` is
-          accepted, e.g. one folder of a refresh that also writes `docs/screenshots`. Empty (the default)
-          accepts JSON anywhere under `paths`, as before.
+          accepted, e.g. `public/pwa` (a PWA manifest next to its icons) when the same refresh also writes
+          `docs/screenshots`. Empty (the default) accepts JSON anywhere under `paths`, as before.
         required: false
         type: string
         default: ''
