@@ -21,7 +21,10 @@ on:
         type: string
         default: ''
       report-path:
-        description: Folder the target writes the report to (index.html, summary.md), relative to the repo root.
+        description: >-
+          Folder the target writes the report to (index.html, summary.md), relative to the repo root. Keep it
+          visual-kit's `<out>/report`: drift-check finds visual-kit's `cached-head` marker in its parent folder, and
+          without it never saves a commit's render.
         required: false
         type: string
         default: 'visual/.out/check/report'
@@ -286,7 +289,7 @@ jobs:
         run: |
           # Green only for a verdict: a commit nobody could judge (no report, a broken demo) went in unexamined.
           if [ "$JUDGED" != true ]; then
-            echo "::error::Drift could not be judged for this commit (no report from the visual check; see its log). It went in unexamined."
+            echo "::error::No drift verdict for this commit (no report, an unreadable one, or a failed drift step; the visual-check job's summary says which). It went in unexamined."
             exit 1
           fi
           if [ "$DRIFT" = true ]; then

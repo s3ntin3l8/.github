@@ -308,6 +308,14 @@ check "drift: a PR checked before the record existed is not judged as drift" out
 check "drift: but judged" out "judged=true"
 check "drift: and the summary says why" said "predates the record"
 
+fresh drift-unreadable
+summary_json "$ENTRIES"
+merged_pr "cards"
+touch "$STATE/read-denied"
+drift
+check "drift: an unreadable PR comment gives no verdict" bash -c "! grep -q judged '$STATE/out'"
+check "drift: and says it could not read it" said "could not be read"
+
 fresh drift-fork
 summary_json "$ENTRIES"
 echo 7 > "$STATE/commit_pr"; echo true > "$STATE/fork"

@@ -206,7 +206,10 @@ drift() {
     # What the PR's own check showed its reviewer: the record in its sticky comment.
     id=$(sticky)
     if [ -n "$id" ]; then
-      comment=$(gh api "repos/$REPO/issues/comments/$id" --jq .body 2>/dev/null) || comment=""
+      if ! comment=$(gh api "repos/$REPO/issues/comments/$id" --jq .body 2>/dev/null); then
+        note "\`$short\` (#$PR): its visual check comment could not be read, so drift is not judged for it."
+        return 0
+      fi
       if record=$(printf '%s\n' "$comment" | grep -o -m1 -E "${RECORD}[^>]*-->"); then
         declared=$(names_of "$record"); sources+=("its visual check")
       else
