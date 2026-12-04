@@ -81,6 +81,16 @@ on:
         required: false
         type: boolean
         default: false
+      pages:
+        description: >-
+          Publish each report to the repository's GitHub Pages site (`pr-<n>/`, `main/`), served from the
+          `visual-reports` branch, and put a link plus small base / head / diff images of the changed shots into the
+          sticky comment. Needs Pages enabled with that branch as its source, and the caller to grant `contents: write`
+          and `pages: write` (only the publish job uses them; the job that runs the PR's code keeps a read-only token).
+          A fork's pull request is never published.
+        required: false
+        type: boolean
+        default: false
       timeout-minutes:
         required: false
         type: number
@@ -271,6 +281,42 @@ jobs:
           mode: report
           report-path: ${{ inputs.report-path }}
           baselines-hint: ${{ inputs.baselines-hint }}
+
+  # pages: its own job, so the write tokens it needs never meet the PR's code (it only copies the report's static
+  # files; publish.sh refuses anything else).
+  publish:
+    needs: visual-check
+    if: ${{ always() && !cancelled() && inputs.pages && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # rewrite the visual-reports branch
+      pages: write # ask Pages to build it
+      pull-requests: write # the gallery in the sticky comment
+    steps:
+      - name: Download the report
+        id: download
+        continue-on-error: true # no report (a broken run): nothing to publish, the visual-check job says why
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: visual-check-report
+          path: report
+
+      - name: Publish it
+        id: pages
+        if: ${{ steps.download.outcome == 'success' }}
+        uses: s3ntin3l8/.github/.github/actions/visual-report-pages@main
+        with:
+          report-path: report
+          slot: ${{ github.event_name == 'push' && 'main' || format('pr-{0}', github.event.pull_request.number) }}
+
+      - name: Link it from the PR comment
+        if: ${{ github.event_name == 'pull_request' && steps.pages.outputs.url != '' }}
+        uses: s3ntin3l8/.github/.github/actions/visual-check-comment@main
+        with:
+          mode: gallery
+          report-path: report
+          pages-url: ${{ steps.pages.outputs.url }}
 
   # drift-check: its own job, so drift on the default branch shows as a red `<caller job> / drift` on the commit (the
   # visual-check job itself is advisory). The merged PR got a comment from the step above.

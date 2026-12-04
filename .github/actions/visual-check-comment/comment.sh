@@ -8,6 +8,8 @@
 #                PR body, or an issue the PR closes, states which scenes it means to change
 #                (`<!-- visual-expect: a, b -->`), what changed against that statement. A hidden line records the
 #                scenes this check saw change (`<!-- visual-kit:changed: a, b -->`), for the drift check after merge.
+#   MODE=gallery after the report was published to GitHub Pages (PAGES_URL): put a link to it and small base / head /
+#                diff images of the changed shots into the sticky comment, replacing an earlier gallery.
 #   MODE=drift   on a push to the default branch, after the commit was checked against its parent: the scenes that
 #                changed and that the merged PR neither showed in its own check (that record) nor declared in its
 #                `visual-expect` are drift (another PR landed in between, or the change never went through a check).
@@ -17,6 +19,7 @@
 # Environment (from the workflow, never interpolated into a script):
 #   MODE, REPO, PR, GH_TOKEN, RUN_URL, HEAD_SHA, REPORT_PATH, BASELINES_HINT (true|false), PR_BODY
 #   drift: COMMIT_SHA, PARENT_SHA, DOCKERFILE (PR and PR_BODY are looked up from the commit)
+#   gallery: PAGES_URL (the published report, ending in /), RUN_ID (keeps GitHub's image proxy from showing old images)
 #   tests: NOW (fixed timestamp)
 set -uo pipefail
 
@@ -259,9 +262,52 @@ drift() {
   say "drift in $short: $list"
 }
 
+GALLERY='<!-- visual-kit:gallery -->'
+GALLERY_END='<!-- /visual-kit:gallery -->'
+GALLERY_MAX=${GALLERY_MAX:-10}
+
+gallery() {
+  local json="$REPORT_PATH/summary.json" id body rows block more n v
+  [[ "${PAGES_URL:-}" =~ ^https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]*/$ ]] || { say "no usable PAGES_URL; no gallery"; return 0; }
+  [ -f "$json" ] || { say "no summary.json; no gallery"; return 0; }
+  id=$(sticky)
+  [ -n "$id" ] || { say "no sticky comment to add the gallery to"; return 0; }
+  body=$(gh api "repos/$REPO/issues/comments/$id" --jq .body) || { say "could not read comment $id"; return 0; }
+  v="?v=${RUN_ID:-0}"
+  # Changed shots first, then new and removed ones; file names only from the report, checked against a strict pattern.
+  rows=$(jq -r '[.entries[] | select(.result != "same")] | sort_by(if .result == "changed" then 0 else 1 end) | .[] | "\(.result)\t\(.file)"' "$json") || rows=""
+  n=0; block=""
+  while IFS=$'\t' read -r result file; do
+    [ -n "$file" ] || continue
+    [[ "$file" =~ ^[A-Za-z0-9._-]+\.png$ ]] || continue
+    n=$((n + 1))
+    [ "$n" -le "$GALLERY_MAX" ] || continue
+    local base="—" head="—" diff="—"
+    [ "$result" = new ] || base="<a href=\"${PAGES_URL}base/$file\"><img src=\"${PAGES_URL}base/$file$v\" width=\"220\"></a>"
+    [ "$result" = removed ] || head="<a href=\"${PAGES_URL}head/$file\"><img src=\"${PAGES_URL}head/$file$v\" width=\"220\"></a>"
+    [ "$result" != changed ] || diff="<a href=\"${PAGES_URL}diff/$file\"><img src=\"${PAGES_URL}diff/$file$v\" width=\"220\"></a>"
+    block="$block"$'\n'"| \`$file\` ($result) | $base | $head | $diff |"
+  done <<< "$rows"
+  more=""
+  if [ "$n" -gt "$GALLERY_MAX" ]; then more=$'\n\n'"_and $((n - GALLERY_MAX)) more in the report._"; fi
+  if [ "$n" -eq 0 ]; then
+    block="$GALLERY"$'\n'"[Browse the full report](${PAGES_URL})"$'\n'"$GALLERY_END"
+  else
+    block="$GALLERY"$'\n'"### Changed shots ([browse the full report](${PAGES_URL}))"$'\n\n'"| shot | base | head | diff |"$'\n'"| --- | --- | --- | --- |$block$more"$'\n'"$GALLERY_END"
+  fi
+  # Drop an earlier gallery, then put this one just above the report's closing link line.
+  body=$(printf '%s\n' "$body" | sed "\|^$GALLERY\$|,\|^$GALLERY_END\$|d")
+  body=$(printf '%s\n' "$body" | awk -v block="$block" '
+    /^\[Full report \(before \/ after \/ diff\)\]/ && !done { print block; print ""; done = 1 }
+    { print }
+    END { if (!done) { print ""; print block } }')
+  put "$id" "$body"
+}
+
 case "${MODE:-}" in
   start) start || say "could not post the progress comment (the check goes on)" ;;
   report) report ;;
   drift) drift ;;
+  gallery) gallery ;;
   *) say "unknown MODE '${MODE:-}'"; exit 1 ;;
 esac

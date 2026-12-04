@@ -1,0 +1,35 @@
+name: Visual report pages
+description: >
+  Publishes a visual-kit report folder to the repository's GitHub Pages site, under `pr-<n>/` or `main/`, by rewriting
+  the `visual-reports` branch (one commit, no history) that Pages serves. Reports of closed pull requests are dropped.
+
+inputs:
+  report-path:
+    description: The report folder (visual-kit's `report/`: index.html with base/, head/ and diff/ next to it).
+    required: true
+  slot:
+    description: "`pr-<number>` or `main`."
+    required: true
+  branch:
+    description: The branch Pages serves.
+    required: false
+    default: 'visual-reports'
+
+outputs:
+  url:
+    description: The published report's URL (empty when the repository has no Pages site).
+    value: ${{ steps.publish.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - name: Publish
+      id: publish
+      shell: bash
+      env:
+        REPORT: ${{ inputs.report-path }}
+        SLOT: ${{ inputs.slot }}
+        BRANCH: ${{ inputs.branch }}
+        REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/publish.sh"

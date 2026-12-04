@@ -354,5 +354,49 @@ drift
 check "drift: no report, not judged" bash -c "! grep -q judged '$STATE/out'"
 check "drift: and says it could not judge" said "could not be judged"
 
+
+# ── gallery ────────────────────────────────────────────────────────────────
+GURL=https://o.github.io/r/pr-7/
+sticky_report() { printf '<!-- visual-kit:check -->\n## Visual check\n\nTable.\n\n[Full report (before / after / diff)](https://x/runs/9) is the `visual-check-report` artifact of this run.\n<!-- visual-kit:changed: cards -->\n' > "$STATE/comments/320.github-actions[bot]"; }
+fresh gallery
+summary_json "$ENTRIES"
+sticky_report
+run MODE=gallery PAGES_URL=$GURL RUN_ID=5
+check "gallery: links the published report" has "### Changed shots ([browse the full report]($GURL))"
+check "gallery: a changed shot shows base, head and diff" has "<img src=\"${GURL}diff/cards.desktop.dark.png?v=5\" width=\"220\">"
+check "gallery: a new shot has no base" bash -c "grep -F 'jobs.desktop.dark.png\` (new) | — |' '$STATE/comments/320.github-actions[bot]' >/dev/null"
+check "gallery: above the report's closing line" bash -c "awk '/visual-kit:gallery -->/{g=NR} /^\[Full report/{f=NR} END{exit !(g && f && g < f)}' '$STATE/comments/320.github-actions[bot]'"
+check "gallery: the record line survives" has "<!-- visual-kit:changed: cards -->"
+run MODE=gallery PAGES_URL=$GURL RUN_ID=6
+check "gallery twice: one gallery" count "<!-- visual-kit:gallery -->" 1
+check "gallery twice: the newer images" has "?v=6"
+check "gallery twice: not the older" hasnt "?v=5"
+
+fresh gallery-max
+summary_json "$ENTRIES"
+sticky_report
+run MODE=gallery PAGES_URL=$GURL GALLERY_MAX=1
+check "gallery: at most GALLERY_MAX rows" has "_and 2 more in the report._"
+
+fresh gallery-hostile
+summary_json '{"entries":[{"file":"a\"><script>.png","result":"changed"},{"file":"ok.desktop.dark.png","result":"changed"}]}'
+sticky_report
+run MODE=gallery PAGES_URL=$GURL
+check "gallery: a file name outside the pattern is skipped" hasnt "<script>"
+check "gallery: the others are kept" has "ok.desktop.dark.png"
+
+fresh gallery-bad-url
+summary_json "$ENTRIES"
+sticky_report
+run MODE=gallery PAGES_URL='javascript:alert(1)/'
+check "gallery: a URL that is not https is ignored" hasnt "visual-kit:gallery"
+
+fresh gallery-nothing-changed
+summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"same"}]}'
+sticky_report
+run MODE=gallery PAGES_URL=$GURL
+check "gallery, nothing changed: only the link" has "[Browse the full report]($GURL)"
+check "gallery, nothing changed: no table" hasnt "### Changed shots"
+
 echo "visual-check-comment: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
