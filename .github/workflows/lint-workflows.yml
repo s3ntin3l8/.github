@@ -86,3 +86,6 @@ jobs:
 
       - name: Run the visual-check comment harness
         run: bash scripts/test-visual-check-comment.sh
+
+      - name: Run the visual report pages harness
+        run: bash scripts/test-visual-report-pages.sh

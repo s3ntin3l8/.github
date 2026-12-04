@@ -19,6 +19,10 @@ inputs:
     description: "drift: the parent commit the pushed commit was checked against."
     required: false
     default: ''
+  pages-url:
+    description: "gallery: the published report's URL (ending in /)."
+    required: false
+    default: ''
   dockerfile:
     description: "drift: the file that pins the visual-kit image; a commit that changes it is reported, not judged."
     required: false
@@ -52,6 +56,8 @@ runs:
         COMMIT_SHA: ${{ github.sha }}
         PARENT_SHA: ${{ inputs.parent-sha }}
         DOCKERFILE: ${{ inputs.dockerfile }}
+        PAGES_URL: ${{ inputs.pages-url }}
+        RUN_ID: ${{ github.run_id }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         GH_TOKEN: ${{ github.token }}
       run: bash "$GITHUB_ACTION_PATH/comment.sh"

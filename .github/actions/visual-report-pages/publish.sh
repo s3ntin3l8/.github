@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Publishes a visual-kit report to the repository's GitHub Pages site (visual-check.yml's `pages` input).
+#
+# Pages serves BRANCH (`visual-reports`): `pr-<n>/` per open pull request, `main/` for the default branch's latest push,
+# an index, and `.nojekyll`. Each publish rewrites the branch as one parentless commit (force-pushed with a lease on the
+# commit it read, retried when another publish won the race), so it never grows a history. Reports of pull requests
+# that are no longer open are dropped on the way. Only static files are published: the report is produced by the
+# pull request's code, so anything but HTML, PNG, JSON, Markdown, CSS and text (or a symlink) is refused.
+#
+# Environment: REPORT, SLOT, BRANCH, REPO, GH_TOKEN; tests: REMOTE (a local repository instead of GitHub), NO_PAGES_API.
+set -euo pipefail
+
+say() { echo "visual-report-pages: $*"; }
+die() { echo "::error::visual-report-pages: $*"; exit 1; }
+
+[[ "$SLOT" =~ ^(pr-[0-9]+|main)$ ]] || die "slot must be pr-<number> or main, not '$SLOT'"
+[ -f "$REPORT/index.html" ] || die "no index.html in $REPORT: nothing to publish"
+if [ -n "$(find "$REPORT" -type l -print -quit)" ]; then die "the report holds a symlink: refusing to publish it"; fi
+# `|| true`: with many offending files `head` exits early and `find` dies of SIGPIPE; the list is still enough to explain.
+bad=$(find "$REPORT" -type f ! \( -name '*.html' -o -name '*.png' -o -name '*.json' -o -name '*.md' -o -name '*.css' -o -name '*.txt' \) | head -3 || true)
+[ -z "$bad" ] || die "the report holds files that are not static report files: $(printf '%s ' "$bad")"
+REPORT=$(cd "$REPORT" && pwd)
+REMOTE=${REMOTE:-https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git}
+
+# Open pull requests, to drop the others' reports. A failed read drops nothing.
+open=""
+if ! open=$(gh pr list --repo "$REPO" --state open --limit 1000 --json number --jq '.[].number' 2>/dev/null); then
+  say "could not list the open pull requests; keeping every report"
+  open=""; KEEP_ALL=1
+fi
+
+index() {
+  {
+    printf '<!doctype html><meta charset="utf-8"><title>Visual reports</title>\n<h1>Visual reports</h1>\n<ul>\n'
+    for d in main pr-*; do
+      [ -d "$d" ] || continue
+      printf '<li><a href="%s/">%s</a></li>\n' "$d" "$d"
+    done
+    printf '</ul>\n'
+  } > index.html
+}
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+for attempt in 1 2 3 4 5; do
+  rm -rf "$work/site"; git init -q "$work/site"; cd "$work/site"
+  git config user.name "github-actions[bot]"
+  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+  lease=""
+  if git fetch -q --depth=1 "$REMOTE" "refs/heads/$BRANCH" 2>/dev/null; then
+    lease=$(git rev-parse FETCH_HEAD)
+    git checkout -q --detach FETCH_HEAD
+  fi
+  for d in pr-*; do
+    [ -d "$d" ] || continue
+    if [ -z "${KEEP_ALL:-}" ] && ! printf '%s\n' "$open" | grep -qx "${d#pr-}"; then rm -rf "$d"; say "dropped $d (no longer open)"; fi
+  done
+  rm -rf "$SLOT"
+  cp -R "$REPORT" "$SLOT"
+  touch .nojekyll
+  index
+  git checkout -q --orphan publish
+  git add -A
+  git commit -q -m "visual reports: $SLOT"
+  if [ -n "$lease" ]; then
+    if git push -q --force-with-lease="refs/heads/$BRANCH:$lease" "$REMOTE" "HEAD:refs/heads/$BRANCH" 2>/dev/null; then pushed=1; else pushed=0; fi
+  else
+    if git push -q "$REMOTE" "HEAD:refs/heads/$BRANCH" 2>/dev/null; then pushed=1; else pushed=0; fi
+  fi
+  cd "$work"
+  if [ "$pushed" = 1 ]; then say "published $SLOT (attempt $attempt)"; break; fi
+  [ "$attempt" -lt 5 ] || die "another publish kept winning the race; $SLOT is not published"
+  say "the branch moved meanwhile; retrying"
+  sleep $((attempt * 2 + RANDOM % 3))
+done
+
+url=""
+if [ -z "${NO_PAGES_API:-}" ]; then
+  # A push by the workflow token may not start a Pages build on its own: ask for one.
+  gh api -X POST "repos/$REPO/pages/builds" --silent 2>/dev/null || say "could not request a Pages build (is Pages enabled with the $BRANCH branch as its source?)"
+  if base=$(gh api "repos/$REPO/pages" --jq .html_url 2>/dev/null); then url="${base%/}/$SLOT/"; fi
+fi
+[ -z "${GITHUB_OUTPUT:-}" ] || echo "url=$url" >> "$GITHUB_OUTPUT"
+say "url: ${url:-none (no Pages site)}"
