@@ -288,9 +288,12 @@ jobs:
           github.event_name == 'pull_request_review_comment' ||
           github.event_name == 'pull_request_review' ||
           (github.event_name == 'issue_comment' && github.event.issue.pull_request != null)
-        uses: anthropics/claude-code-action@4845bacbb38b3c4b15d948f035349786f678e068 # v1.0.267
+        uses: anthropics/claude-code-action@eb56b6666facdbd501035f4a0269d8caee2e7a8b # v1.0.289
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # v1.0.288 turned fork PRs off by default. The `gate` job already limits who can summon this (a trusted
+          # commenter), and a maintainer asking for a review of an outside contributor's PR is the point.
+          allow_fork_prs: true
           show_full_output: true
 
           # Installs the generic, repo-agnostic review methodology (verification
@@ -443,9 +446,12 @@ jobs:
         if: >
           github.event_name == 'issues' ||
           (github.event_name == 'issue_comment' && github.event.issue.pull_request == null)
-        uses: anthropics/claude-code-action@4845bacbb38b3c4b15d948f035349786f678e068 # v1.0.267
+        uses: anthropics/claude-code-action@eb56b6666facdbd501035f4a0269d8caee2e7a8b # v1.0.289
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # v1.0.288 turned fork PRs off by default. The `gate` job already limits who can summon this (a trusted
+          # commenter), and a maintainer asking for a review of an outside contributor's PR is the point.
+          allow_fork_prs: true
           show_full_output: true
 
           additional_permissions: |

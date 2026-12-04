@@ -417,7 +417,7 @@ jobs:
         # is minted on the self-hosted runner. `Check mention` already folds the
         # preflight result into its `skip` output.
         if: steps.check-mention.outputs.skip != 'true'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.HERMES_APP_ID }}
           private-key: ${{ secrets.HERMES_APP_PRIVATE_KEY }}
@@ -886,7 +886,7 @@ jobs:
           inputs.hermes-react && inputs.hermes-use-runs &&
           contains(fromJSON('["issue_comment", "pull_request_review_comment", "issues", "pull_request"]'), github.event_name)
         continue-on-error: true
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.HERMES_APP_ID }}
           private-key: ${{ secrets.HERMES_APP_PRIVATE_KEY }}
