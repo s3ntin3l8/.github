@@ -291,6 +291,9 @@ jobs:
         uses: anthropics/claude-code-action@eb56b6666facdbd501035f4a0269d8caee2e7a8b # v1.0.289
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # v1.0.288 turned fork PRs off by default. The `gate` job already limits who can summon this (a trusted
+          # commenter), and a maintainer asking for a review of an outside contributor's PR is the point.
+          allow_fork_prs: true
           show_full_output: true
 
           # Installs the generic, repo-agnostic review methodology (verification
@@ -446,6 +449,9 @@ jobs:
         uses: anthropics/claude-code-action@eb56b6666facdbd501035f4a0269d8caee2e7a8b # v1.0.289
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # v1.0.288 turned fork PRs off by default. The `gate` job already limits who can summon this (a trusted
+          # commenter), and a maintainer asking for a review of an outside contributor's PR is the point.
+          allow_fork_prs: true
           show_full_output: true
 
           additional_permissions: |

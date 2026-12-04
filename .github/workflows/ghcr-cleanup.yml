@@ -75,10 +75,11 @@ jobs:
     permissions:
       packages: write
     steps:
-      # dataaxiom/ghcr-cleanup-action v1.2.2 (pinned — the action can delete
-      # registry images; Dependabot bumps the comment + SHA together).
+      # dataaxiom/ghcr-cleanup-action, pinned to a SHA with its version as the trailing comment (the action can
+      # delete registry images; Dependabot bumps both together). v1.3.0 adds `manifest-cache` (default true) and
+      # validates `keep-n-*` strictly: they must stay non-negative integers (`keep-n-sha-tagged` is a number input).
       - name: Prune dangling GHCR images
-        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b
+        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
           package: ${{ inputs.package-name }}
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -91,7 +92,7 @@ jobs:
       # Scoped to the `sha-*` pattern via delete-tags, so `edge`/semver/`latest` tags
       # are never even considered — only stale per-commit build tags are pruned.
       - name: Prune old sha-tagged build images
-        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b
+        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
           package: ${{ inputs.package-name }}
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -103,7 +104,7 @@ jobs:
       # The `audit-*` tag is dropped from a promoted image (it keeps its release/edge
       # tags) and takes a superseded or failed-audit image with it once it is old enough.
       - name: Prune old audit candidate tags
-        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b
+        uses: dataaxiom/ghcr-cleanup-action@ac45a8c04b1eb4b27974ca79a0a74f344c93664b # v1.3.0
         with:
           package: ${{ inputs.package-name }}
           token: ${{ secrets.GITHUB_TOKEN }}
