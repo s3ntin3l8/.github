@@ -428,5 +428,15 @@ bot > "$STATE/sticky"
 check "cut inside a block: the block is closed" fences "$STATE/sticky"
 check "cut inside a block: the note is outside it" has "_(summary truncated; the full report is in the artifact)_"
 
+fresh report-cut-in-long-fence
+{ printf '## Visual check\n\n````diff\n- a ``` b\n'; head -c 61000 /dev/zero | tr '\0' 'x'; printf '\n````\n'; } > "$STATE/report/summary.md"
+run MODE=report
+check "cut inside a 4-backtick block: closed with four" bash -c "grep -B2 -F '_(summary truncated' '$STATE'/comments/*.github-actions* | grep -qx '\`\`\`\`'"
+
+fresh report-cut-after-closed-block
+{ printf '## Visual check\n\n```diff\n- a\n```\n\n'; head -c 61000 /dev/zero | tr '\0' 'x'; printf '\n'; } > "$STATE/report/summary.md"
+run MODE=report
+check "cut after a closed block: nothing added" bash -c "[ \$(grep -c '^\`\`\`' \"$STATE\"/comments/*.github-actions*) = 2 ]"
+
 echo "visual-check-comment: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

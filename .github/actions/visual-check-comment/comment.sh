@@ -154,7 +154,15 @@ report() {
     body=$(head -c 60000 "$summary" | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || true)
     if [ "$(wc -c < "$summary")" -gt 60000 ]; then
       # A cut inside a ``` block (visual-kit 0.7+ puts text diffs in them) would turn the rest of the comment into code.
-      if [ $(( $(printf '%s\n' "$body" | grep -c '^```') % 2 )) = 1 ]; then body="$body"$'\n''```'; fi
+      # The fence can be longer than three (visual-kit sizes it past any backtick run in the page text): close the open
+      # one with its own fence. A line of at least as many backticks and nothing else closes; any other run opens.
+      local open_fence
+      open_fence=$(printf '%s\n' "$body" | awk '
+        match($0, /^````*/) { run = substr($0, 1, RLENGTH)
+          if (open == "") open = run
+          else if (length(run) >= length(open) && $0 ~ /^`+[[:space:]]*$/) open = "" }
+        END { print open }')
+      if [ -n "$open_fence" ]; then body="$body"$'\n'"$open_fence"; fi
       body="$body"$'\n\n'"_(summary truncated; the full report is in the artifact)_"
     fi
   else

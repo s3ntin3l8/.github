@@ -115,6 +115,10 @@ for attempt in 1 2 3 4 5; do
   rm -rf "$SLOT"
   cp -R "$REPORT" "$SLOT"
   shots "$SLOT"
+  # Slots published before shots.html existed get one too, so the index never links a missing page.
+  for d in main pr-*; do
+    if [ -d "$d" ] && [ ! -f "$d/shots.html" ]; then shots "$d"; fi
+  done
   touch .nojekyll
   index
   git checkout -q --orphan publish

@@ -147,5 +147,16 @@ rm -rf "$STATE/report/head"; mkdir -p "$STATE/report/base"; printf 'png' > "$STA
 publish SLOT=pr-7
 check "shots: the base when there is no head" bash -c "$(declare -f page); page | grep -q 'src=\"base/old.desktop.dark.png\"'"
 
+fresh shots-backfill
+publish SLOT=pr-7
+# A slot published before shots.html existed: drop its page from the branch, as an old publish left it.
+old=$(mktemp -d); git clone -q -b visual-reports "$STATE/remote.git" "$old" 2>/dev/null
+rm "$old/pr-7/shots.html"; git -C "$old" -c user.name=t -c user.email=t@t commit -qam "old slot"; git -C "$old" push -q origin visual-reports
+printf '7\n8\n' > "$STATE/open"
+publish SLOT=pr-8
+check "shots: an older slot gets its page on the next publish" has "pr-7/shots.html"
+check "shots: and the new slot its own" has "pr-8/shots.html"
+rm -rf "$old"
+
 echo "visual-report-pages: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
