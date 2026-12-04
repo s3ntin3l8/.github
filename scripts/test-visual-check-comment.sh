@@ -385,6 +385,13 @@ run MODE=gallery PAGES_URL=$GURL
 check "gallery: a file name outside the pattern is skipped" hasnt "<script>"
 check "gallery: the others are kept" has "ok.desktop.dark.png"
 
+fresh gallery-hostile-result
+summary_json '{"entries":[{"file":"a.desktop.dark.png","result":"changed) | [x](https://evil.example) | y"},{"file":"ok.desktop.dark.png","result":"changed"}]}'
+sticky_report
+run MODE=gallery PAGES_URL=$GURL
+check "gallery: a result outside the known ones is skipped" hasnt "evil.example"
+check "gallery: the valid row stays" has "ok.desktop.dark.png"
+
 fresh gallery-bad-url
 summary_json "$ENTRIES"
 sticky_report

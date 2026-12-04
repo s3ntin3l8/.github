@@ -15,8 +15,9 @@ die() { echo "::error::visual-report-pages: $*"; exit 1; }
 
 [[ "$SLOT" =~ ^(pr-[0-9]+|main)$ ]] || die "slot must be pr-<number> or main, not '$SLOT'"
 [ -f "$REPORT/index.html" ] || die "no index.html in $REPORT: nothing to publish"
-if [ -n "$(find "$REPORT" -type l | head -1)" ]; then die "the report holds a symlink: refusing to publish it"; fi
-bad=$(find "$REPORT" -type f ! \( -name '*.html' -o -name '*.png' -o -name '*.json' -o -name '*.md' -o -name '*.css' -o -name '*.txt' \) | head -3)
+if [ -n "$(find "$REPORT" -type l -print -quit)" ]; then die "the report holds a symlink: refusing to publish it"; fi
+# `|| true`: with many offending files `head` exits early and `find` dies of SIGPIPE; the list is still enough to explain.
+bad=$(find "$REPORT" -type f ! \( -name '*.html' -o -name '*.png' -o -name '*.json' -o -name '*.md' -o -name '*.css' -o -name '*.txt' \) | head -3 || true)
 [ -z "$bad" ] || die "the report holds files that are not static report files: $(printf '%s ' "$bad")"
 REPORT=$(cd "$REPORT" && pwd)
 REMOTE=${REMOTE:-https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git}

@@ -280,6 +280,8 @@ gallery() {
   while IFS=$'\t' read -r result file; do
     [ -n "$file" ] || continue
     [[ "$file" =~ ^[A-Za-z0-9._-]+\.png$ ]] || continue
+    # The report comes from the PR's code: only the results it can have reach the comment.
+    case "$result" in changed|new|removed) ;; *) continue ;; esac
     n=$((n + 1))
     [ "$n" -le "$GALLERY_MAX" ] || continue
     local base="—" head="—" diff="—"

@@ -82,6 +82,11 @@ publish SLOT=pr-7
 check "a non-static file: refused" rc 1
 check "a non-static file: nothing published" bash -c "! git --git-dir='$STATE/remote.git' rev-parse -q --verify visual-reports >/dev/null"
 
+fresh many-bad-files
+for i in $(seq 1 200); do printf 'x' > "$STATE/report/run-$i.sh"; done
+publish SLOT=pr-7
+check "many non-static files: refused with a reason" bash -c "grep -q 'not static report files' '$STATE/stdout' && grep -qx 1 '$STATE/rc'"
+
 fresh symlink
 ln -s /etc/passwd "$STATE/report/head/x.png"
 publish SLOT=pr-7
