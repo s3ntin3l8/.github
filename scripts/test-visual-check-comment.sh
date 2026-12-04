@@ -134,28 +134,13 @@ rm "$STATE/report/summary.md" "$STATE/report/summary.json"
 run MODE=report
 check "no report: says so" has "The check produced no report; see the run log."
 
-# Baselines hint: old reports (no baselineResult) and new ones.
-fresh hint-old-shape
-summary_json '{"entries":[{"file":"a.desktop.dark.png","result":"changed","baseline":true}]}'
-run MODE=report BASELINES_HINT=true
-check "hint, old report: a changed baselined shot is listed" has "- \`a.desktop.dark.png\`"
-
-fresh hint-already-updated
-summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"changed","baseline":true,"baselineResult":"same"}]}'
-run MODE=report BASELINES_HINT=true
-check "hint: a PR that regenerated its baselines is not reminded" hasnt "Committed baselines are out of date"
-
-fresh hint-behind
-summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"same","baseline":true,"baselineResult":"changed"}]}'
-run MODE=report BASELINES_HINT=true
-check "hint: a baseline main left stale is not this PR's" hasnt "Committed baselines are out of date"
-
-fresh hint-moved
+# No baselines hint any more: a report that still carries visual-kit's baseline fields (a repo with committed
+# baselines on an older kit) adds no block, whatever the environment says.
+fresh no-baselines-hint
 summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"changed","baseline":true,"baselineResult":"changed"}]}'
 run MODE=report BASELINES_HINT=true
-check "hint: a moved, not regenerated baseline is listed" has "Committed baselines are out of date"
-run MODE=report BASELINES_HINT=false
-check "hint off: nothing" hasnt "Committed baselines are out of date"
+check "no baselines hint: a moved baselined shot adds no block" hasnt "Committed baselines"
+check "no baselines hint: no /update-baselines" hasnt "/update-baselines"
 
 # Visual expectations.
 ENTRIES='{"entries":[

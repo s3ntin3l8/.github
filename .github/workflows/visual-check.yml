@@ -53,14 +53,6 @@ on:
         required: false
         type: boolean
         default: false
-      baselines-hint:
-        description: >-
-          When the PR moves a scene that has a committed baseline (see visual-kit's CONTRACT.md and the `visual-baseline` target), add a note to the
-          sticky comment listing those shots and telling the author to regenerate the baselines (`/update-baselines` or
-          `make visual-baseline`). Only a hint: no check changes. A deleted or renamed baselined scene is not reported (the report marks no baseline on removed shots). Set true in repos that have committed baselines.
-        required: false
-        type: boolean
-        default: false
       base-cache:
         description: >-
           Keep the merge base's render in the Actions cache (keyed on the merge-base commit and the harness the
@@ -172,8 +164,8 @@ jobs:
           # The merge base is what run.sh renders too (`git merge-base HEAD origin/<base>`, HEAD being this checkout),
           # and it is part of visual-kit's own key. Besides it, the base is rendered with this checkout's (the PR's)
           # copy of what run.sh keys on: scenes.json, hooks, host hooks, the image (Dockerfile), and scenes.json's
-          # baseHarness and cacheKeyFiles. Blob ids of exactly those, so an unrelated change under visual/ (a baselines
-          # commit) does not miss a base that is still valid.
+          # baseHarness and cacheKeyFiles. Blob ids of exactly those, so an unrelated change under visual/ does not miss
+          # a base that is still valid.
           extra=()
           if [ -f visual/scenes.json ]; then
             mapfile -t extra < <(jq -r '((.baseHarness // []) + (.cacheKeyFiles // []))[]' visual/scenes.json)
@@ -280,7 +272,6 @@ jobs:
         with:
           mode: report
           report-path: ${{ inputs.report-path }}
-          baselines-hint: ${{ inputs.baselines-hint }}
 
   # pages: its own job, so the write tokens it needs never meet the PR's code (it only copies the report's static
   # files; publish.sh refuses anything else).

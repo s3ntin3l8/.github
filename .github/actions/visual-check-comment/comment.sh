@@ -4,7 +4,7 @@
 #
 #   MODE=start   before rendering: say the check is running, for which commit, since when, with the run link. An
 #                earlier report stays below that line (marked as the previous push's), so the PR never loses it.
-#   MODE=report  after rendering: replace the comment with the report (summary.md), the baselines hint and, when the
+#   MODE=report  after rendering: replace the comment with the report (summary.md) and, when the
 #                PR body, or an issue the PR closes, states which scenes it means to change
 #                (`<!-- visual-expect: a, b -->`), what changed against that statement. A hidden line records the
 #                scenes this check saw change (`<!-- visual-kit:changed: a, b -->`), for the drift check after merge.
@@ -17,7 +17,7 @@
 #                changes the renderer (DOCKERFILE) is reported, not judged.
 #
 # Environment (from the workflow, never interpolated into a script):
-#   MODE, REPO, PR, GH_TOKEN, RUN_URL, HEAD_SHA, REPORT_PATH, BASELINES_HINT (true|false), PR_BODY
+#   MODE, REPO, PR, GH_TOKEN, RUN_URL, HEAD_SHA, REPORT_PATH, PR_BODY
 #   drift: COMMIT_SHA, PARENT_SHA, DOCKERFILE (PR and PR_BODY are looked up from the commit)
 #   gallery: PAGES_URL (the published report, ending in /), RUN_ID (keeps GitHub's image proxy from showing old images)
 #   tests: NOW (fixed timestamp)
@@ -139,7 +139,7 @@ expectations() {
 }
 
 report() {
-  local summary="$REPORT_PATH/summary.md" json="$REPORT_PATH/summary.json" body moved expect
+  local summary="$REPORT_PATH/summary.md" json="$REPORT_PATH/summary.json" body expect
   if [ -f "$summary" ]; then
     # An issue comment holds at most 65536 characters: cut at 60000 bytes and let iconv drop a multi-byte character
     # the cut may have split (iconv -c still exits 1 on an incomplete tail; the valid prefix is what we want).
@@ -157,15 +157,6 @@ report() {
     # Before the table's details: what the author has to look at first.
     expect=$(expectations "$json" 2>/dev/null) || expect=""
     [ -z "$expect" ] || body="$body"$'\n\n'"$expect"
-    # Shots this PR moved that still differ from their committed baseline. `baselineResult` (visual-kit 0.5+) is the
-    # head against the committed file, so a PR that already ran /update-baselines is not reminded again; older
-    # reports compared against the baseline in `result` itself and have no `baselineResult`.
-    if [ "${BASELINES_HINT:-false}" = true ]; then
-      moved=$(jq -r '.entries[] | select(.baseline == true and .result == "changed" and ((.baselineResult // "changed") == "changed")) | "- `\(.file)`"' "$json" 2>/dev/null) || moved=""
-      if [ -n "$moved" ]; then
-        body="$body"$'\n\n'"### Committed baselines are out of date"$'\n\n'"This change moves shots that have a committed baseline:"$'\n\n'"$moved"$'\n\n'"If that is intended, comment \`/update-baselines\` (or run \`make visual-baseline\`) so the baselines move with it; otherwise \`main\`'s go stale."
-      fi
-    fi
   fi
   body="$MARK"$'\n'"$body"$'\n\n'"[Full report (before / after / diff)]($RUN_URL) is the \`visual-check-report\` artifact of this run."
   # What this check saw change, for the drift check on the default branch once the PR is merged (MODE=drift).

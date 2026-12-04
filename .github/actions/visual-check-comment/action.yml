@@ -1,7 +1,7 @@
 name: Visual check comment
 description: >
   The sticky pull request comment of visual-check.yml: a "rendering" line when the check starts (the previous
-  report stays below it), then the report, the committed-baselines hint and the PR's visual expectations.
+  report stays below it), then the report and the PR's visual expectations.
 
 inputs:
   mode:
@@ -11,10 +11,6 @@ inputs:
     description: "report: the folder holding summary.md and summary.json."
     required: false
     default: ''
-  baselines-hint:
-    description: "report: add the committed-baselines hint (`true` / `false`)."
-    required: false
-    default: 'false'
   parent-sha:
     description: "drift: the parent commit the pushed commit was checked against."
     required: false
@@ -48,7 +44,6 @@ runs:
       env:
         MODE: ${{ inputs.mode }}
         REPORT_PATH: ${{ inputs.report-path }}
-        BASELINES_HINT: ${{ inputs.baselines-hint }}
         REPO: ${{ github.repository }}
         PR: ${{ github.event.pull_request.number }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
