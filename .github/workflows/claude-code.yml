@@ -288,7 +288,7 @@ jobs:
           github.event_name == 'pull_request_review_comment' ||
           github.event_name == 'pull_request_review' ||
           (github.event_name == 'issue_comment' && github.event.issue.pull_request != null)
-        uses: anthropics/claude-code-action@eb56b6666facdbd501035f4a0269d8caee2e7a8b # v1.0.289
+        uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # v1.0.288 turned fork PRs off by default. The `gate` job already limits who can summon this (a trusted
@@ -446,7 +446,7 @@ jobs:
         if: >
           github.event_name == 'issues' ||
           (github.event_name == 'issue_comment' && github.event.issue.pull_request == null)
-        uses: anthropics/claude-code-action@eb56b6666facdbd501035f4a0269d8caee2e7a8b # v1.0.289
+        uses: anthropics/claude-code-action@b316733c35db57a22f891345e735bf74e2ed4ac8 # v1.0.291
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # v1.0.288 turned fork PRs off by default. The `gate` job already limits who can summon this (a trusted
