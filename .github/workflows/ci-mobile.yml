@@ -53,10 +53,21 @@ on:
         required: false
         type: string
         default: "platform-tools platforms;android-35 platforms;android-37.0 build-tools;35.0.0 build-tools;36.0.0"
+      run-android:
+        description: "Whether to run the Android job (default: true). When false the job is skipped, which still satisfies a required status check."
+        required: false
+        type: boolean
+        default: true
+      run-ios:
+        description: "Whether to run the iOS job (default: true). When false the job is skipped, which still satisfies a required status check."
+        required: false
+        type: boolean
+        default: true
 
 jobs:
   test-android:
     name: Android (Build & Test)
+    if: ${{ inputs.run-android }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -113,6 +124,7 @@ jobs:
 
   test-ios:
     name: iOS (Build & Test)
+    if: ${{ inputs.run-ios }}
     runs-on: macos-15
     # 30 minutes for the build and tests, plus room for the Resolve step's
     # worst case (an iOS platform download, capped at 20 minutes).

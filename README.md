@@ -63,7 +63,7 @@ gofmt, `go vet`, `go build`, tests via `gotestsum` (race + coverage + JUnit), Co
 ### [CI-Mobile](.github/workflows/ci-mobile.yml)
 Native Android and iOS companion application CI with `gomobile` support. Runs JDK 21, `setup-gradle@v6`, Android SDK/NDK, Go module & build caching, Xcode `DerivedData` caching, and simulator-only iOS testing on PRs with full multi-slice builds on `main` merges.
 - **Caller permissions:** none beyond the default `contents: read`.
-- **Inputs:** `java-version` (default `'21'`), `android-ndk-version` (default `'25.1.8937393'`), `go-mod-dir` (default `'core'`), `xcode-version`, `ios-destination`, `ios-scheme`, `ios-project`, `ios-slices` (default `'auto'`: all slices on `main`, sim-only on PRs), `upload-aar` (default `false`).
+- **Inputs:** `java-version` (default `'21'`), `android-ndk-version` (default `'25.1.8937393'`), `go-mod-dir` (default `'core'`), `xcode-version`, `ios-destination`, `ios-scheme`, `ios-project`, `ios-slices` (default `'auto'`: all slices on `main`, sim-only on PRs), `upload-aar` (default `false`), `run-android` / `run-ios` (default `true`; `false` skips that job, which still satisfies a required status check). `run-android: false` makes `upload-aar` a no-op, so keep it `true` in a caller whose downstream job downloads the AAR. With both `false` nothing is verified and the run still passes.
 - **Expects:** `./scripts/build-mobile.sh` and native `android`/`ios` module layout.
 
 ### [CI-Tauri](.github/workflows/ci-tauri.yml)
