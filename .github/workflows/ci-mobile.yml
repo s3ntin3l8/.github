@@ -48,6 +48,11 @@ on:
         required: false
         type: boolean
         default: false
+      android-sdk-packages:
+        description: "sdkmanager packages for the Android job, excluding the NDK (the NDK is always appended from android-ndk-version). Default installs platforms android-35 and android-37.0 plus build-tools 35.0.0 and 36.0.0 (35 stays so callers still on compileSdk 35 do not change; 37.0 is for callers on compileSdk 37)."
+        required: false
+        type: string
+        default: "platform-tools platforms;android-35 platforms;android-37.0 build-tools;35.0.0 build-tools;36.0.0"
       run-android:
         description: "Whether to run the Android job (default: true). When false the job is skipped, which still satisfies a required status check."
         required: false
@@ -58,11 +63,6 @@ on:
         required: false
         type: boolean
         default: true
-      android-sdk-packages:
-        description: "sdkmanager packages for the Android job, excluding the NDK (the NDK is always appended from android-ndk-version). Default installs platforms android-35 and android-37.0 plus build-tools 35.0.0 and 36.0.0 (35 stays so callers still on compileSdk 35 do not change; 37.0 is for callers on compileSdk 37)."
-        required: false
-        type: string
-        default: "platform-tools platforms;android-35 platforms;android-37.0 build-tools;35.0.0 build-tools;36.0.0"
 
 jobs:
   test-android:
