@@ -48,6 +48,16 @@ on:
         required: false
         type: boolean
         default: false
+      run-android:
+        description: "Whether to run the Android job (default: true). When false the job is skipped, which still satisfies a required status check."
+        required: false
+        type: boolean
+        default: true
+      run-ios:
+        description: "Whether to run the iOS job (default: true). When false the job is skipped, which still satisfies a required status check."
+        required: false
+        type: boolean
+        default: true
       android-sdk-packages:
         description: "sdkmanager packages for the Android job, excluding the NDK (the NDK is always appended from android-ndk-version). Default installs platforms android-35 and android-37.0 plus build-tools 35.0.0 and 36.0.0 (35 stays so callers still on compileSdk 35 do not change; 37.0 is for callers on compileSdk 37)."
         required: false
@@ -57,6 +67,7 @@ on:
 jobs:
   test-android:
     name: Android (Build & Test)
+    if: ${{ inputs.run-android }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -113,6 +124,7 @@ jobs:
 
   test-ios:
     name: iOS (Build & Test)
+    if: ${{ inputs.run-ios }}
     runs-on: macos-15
     # 30 minutes for the build and tests, plus room for the Resolve step's
     # worst case (an iOS platform download, capped at 20 minutes).
