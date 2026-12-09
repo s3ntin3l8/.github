@@ -91,6 +91,9 @@ on:
 
 jobs:
   lint-and-test:
+    # Must stay a job-level `if:`. A job skipped this way reports success to
+    # branch protection; a workflow-level filter (paths, branches, commit
+    # message) leaves a required check Pending forever and deadlocks callers.
     if: ${{ inputs.run-lint-and-test }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -243,6 +246,7 @@ jobs:
   # (no `needs:`) -- same reasoning ci-node.yml's test-shard uses for not
   # blocking on lint.
   build:
+    # Job-level `if:` on purpose; see the note on lint-and-test above.
     if: ${{ inputs.run-build }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
