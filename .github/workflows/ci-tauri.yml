@@ -69,12 +69,29 @@ on:
         required: false
         type: string
         default: '["ubuntu-latest","windows-latest","macos-latest"]'
+      run-lint-and-test:
+        description: >-
+          Whether to run the lint-and-test job (default: true). When false the
+          job is skipped, which still satisfies a required status check. Lets a
+          caller invoke this workflow a second time for a slow runner (e.g.
+          macOS) via `matrix-os` without repeating fmt/clippy/test/audit.
+        required: false
+        type: boolean
+        default: true
+      run-build:
+        description: >-
+          Whether to run the build matrix (default: true). When false the job
+          is skipped, which still satisfies a required status check.
+        required: false
+        type: boolean
+        default: true
     secrets:
       CODECOV_TOKEN:
         required: false
 
 jobs:
   lint-and-test:
+    if: ${{ inputs.run-lint-and-test }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -226,6 +243,7 @@ jobs:
   # (no `needs:`) -- same reasoning ci-node.yml's test-shard uses for not
   # blocking on lint.
   build:
+    if: ${{ inputs.run-build }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
