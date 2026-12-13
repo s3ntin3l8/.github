@@ -104,5 +104,10 @@ jobs:
       - name: Run the visual-check comment harness
         run: bash scripts/test-visual-check-comment.sh
 
+      # visual-check's parent-cache-miss path only runs on a consumer's default branch, so no canary reaches it.
+      # Same PyYAML venv as above.
+      - name: Run the visual-check drift-miss harness
+        run: PATH="$RUNNER_TEMP/venv/bin:$PATH" bash scripts/test-visual-check-drift-miss.sh
+
       - name: Run the visual report pages harness
         run: bash scripts/test-visual-report-pages.sh

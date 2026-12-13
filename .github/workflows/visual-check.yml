@@ -74,6 +74,14 @@ on:
         required: false
         type: boolean
         default: false
+      drift-on-miss:
+        description: >-
+          drift-check only: what a push does when its parent's render is not cached. By default it renders its own
+          commit alone (once, so later runs find that render sooner) and reports drift as not checked. Set true to
+          render the parent too and judge drift, at about twice the time.
+        required: false
+        type: boolean
+        default: false
       pages:
         description: >-
           Publish each report to the repository's GitHub Pages site (`pr-<n>/`, `main/`), served from the
@@ -118,6 +126,8 @@ jobs:
       drift: ${{ steps.drift.outputs.drift }}
       drift-judged: ${{ steps.drift.outputs.judged }}
       drift-scenes: ${{ steps.drift.outputs.scenes }}
+      drift-unchecked: ${{ steps.check.outputs.drift-unchecked }}
+      drift-head-only: ${{ steps.check.outputs.head-only }}
     env:
       # A push to the default branch is checked against its parent (drift-check), so it renders its own commit.
       DRIFT: ${{ github.event_name == 'push' && inputs.drift-check && inputs.base-cache && '1' || '0' }}
@@ -187,10 +197,20 @@ jobs:
           echo "Base render cache key: visual-kit-base-$merge_base-$harness"
 
       - name: Restore the base render
-        if: ${{ inputs.base-cache }}
+        if: ${{ inputs.base-cache && (env.DRIFT != '1' || inputs.drift-on-miss) }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # visual-kit's own cache root (`$XDG_CACHE_HOME/visual-kit`, set for the check step below).
+          path: ${{ runner.temp }}/visual-kit-cache
+          key: ${{ steps.base-key.outputs.key }}
+
+      - name: Restore the parent's render
+        # Restore only: on a miss this run renders its own commit alone, and the post step of `actions/cache` would
+        # save that under the parent's key, an exact hit without the parent's render for every later run.
+        id: parent
+        if: ${{ env.DRIFT == '1' && !inputs.drift-on-miss }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
           path: ${{ runner.temp }}/visual-kit-cache
           key: ${{ steps.base-key.outputs.key }}
 
@@ -219,6 +239,7 @@ jobs:
         env:
           XDG_CACHE_HOME: ${{ runner.temp }}/visual-kit-cache
           PARENT: ${{ steps.base-key.outputs.base }}
+          PARENT_MISSED: ${{ steps.parent.outcome == 'success' && steps.parent.outputs.cache-hit != 'true' && '1' || '0' }}
         run: |
           set -euo pipefail
           args=("BASE=origin/$BASE_REF")
@@ -226,10 +247,17 @@ jobs:
           if [ "$DRIFT" = 1 ] && [ -n "$PARENT" ]; then
             args=("BASE=$PARENT")
             export CACHE_HEAD=1
+            # No parent render to compare with: a check of HEAD against itself renders once (visual-kit's CONTRACT.md),
+            # and is filed all the same.
+            if [ "$PARENT_MISSED" = 1 ]; then
+              args=("BASE=HEAD")
+              echo "head-only=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
           if [ -n "$ROUTES" ]; then args+=("ROUTES=$ROUTES"); fi
           if [ "$HEALTH_GATE" = 1 ]; then args+=("HEALTH_GATE=1"); fi
           rc=0
+          filed=0
           rm -f "$(dirname "$REPORT_PATH")/cached-head"
           make "$TARGET" "${args[@]}" || rc=$?
           # Only an entry visual-kit really filed is saved under this commit's key (its `cached-head` marker, CONTRACT.md):
@@ -237,6 +265,7 @@ jobs:
           # and never saves it.
           if [ "$(cat "$(dirname "$REPORT_PATH")/cached-head" 2>/dev/null)" = "$(git rev-parse HEAD)" ]; then
             echo "head-cached=true" >> "$GITHUB_OUTPUT"
+            filed=1
           elif [ "$DRIFT" = 1 ]; then
             echo "::notice::visual-kit did not file this commit's render (CACHE_HEAD needs visual-kit 0.6.0+; see the log for why): the next run renders it again."
           fi
@@ -247,6 +276,22 @@ jobs:
           if [ "$rc" -ne 0 ] && [ "$HEALTH_GATE" = 1 ] && jq -e '.health.ok == false' "$REPORT_PATH/summary.json" >/dev/null 2>&1; then
             echo "The target exited $rc after writing a report with a health verdict; the health job reports it."
             rc=0
+          fi
+          # Only a run that rendered is "not checked"; a broken one stays without a verdict, which the drift job fails.
+          # So does one that filed nothing: the next push would miss too, and drift would never be checked again.
+          if [ "$rc" -eq 0 ] && [ "$DRIFT" = 1 ] && [ "$PARENT_MISSED" = 1 ]; then
+            note="Drift not checked: the parent's render was not cached. This run rendered \`$(git rev-parse --short=7 HEAD)\` alone, so its report compares the commit with itself."
+            if [ "$filed" = 1 ]; then
+              echo "drift-unchecked=true" >> "$GITHUB_OUTPUT"
+            else
+              note="$note It did not file its own render either, so the next push cannot compare with it: see the log for why, or set \`drift-on-miss\`."
+              echo "::error::The parent's render was not cached and this commit's was not filed: drift stays unchecked until a render is filed (see the log), or set drift-on-miss: true."
+            fi
+            echo "$note" >> "$GITHUB_STEP_SUMMARY"
+            if [ -f "$REPORT_PATH/summary.md" ]; then
+              printf '> **%s**\n\n' "$note" | cat - "$REPORT_PATH/summary.md" > "$RUNNER_TEMP/summary.md"
+              cp "$RUNNER_TEMP/summary.md" "$REPORT_PATH/summary.md"
+            fi
           fi
           exit "$rc"
 
@@ -269,7 +314,7 @@ jobs:
 
       - name: Look for drift against the merged PR
         id: drift
-        if: ${{ !cancelled() && env.DRIFT == '1' && steps.base-key.outputs.base != '' }}
+        if: ${{ !cancelled() && env.DRIFT == '1' && steps.base-key.outputs.base != '' && steps.check.outputs.head-only != 'true' }}
         uses: s3ntin3l8/.github/.github/actions/visual-check-comment@main
         with:
           mode: drift
@@ -335,10 +380,17 @@ jobs:
           JUDGED: ${{ needs.visual-check.outputs.drift-judged }}
           DRIFT: ${{ needs.visual-check.outputs.drift }}
           SCENES: ${{ needs.visual-check.outputs.drift-scenes }}
+          UNCHECKED: ${{ needs.visual-check.outputs.drift-unchecked }}
         run: |
-          # Green only for a verdict: a commit nobody could judge (no report, a broken demo) went in unexamined.
+          # An expected cache miss, not a broken run: a warning, never "no drift".
+          if [ "$UNCHECKED" = true ]; then
+            echo "::warning::Drift not checked: the parent's render was not cached."
+            echo "Drift not checked: the parent's render was not cached." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Otherwise green only for a verdict: a commit nobody could judge (no report, a broken demo) went in unexamined.
           if [ "$JUDGED" != true ]; then
-            echo "::error::No drift verdict for this commit (no report, an unreadable one, or a failed drift step; the visual-check job's summary says which). It went in unexamined."
+            echo "::error::No drift verdict for this commit (no report, an unreadable one, a failed drift step, or a parent cache miss on a run that filed no render of its own; the visual-check job's summary says which). It went in unexamined."
             exit 1
           fi
           if [ "$DRIFT" = true ]; then
@@ -367,6 +419,8 @@ jobs:
           path: report
 
       - name: Health verdict
+        env:
+          HEAD_ONLY: ${{ needs.visual-check.outputs.drift-head-only }}
         run: |
           set -euo pipefail
           summary=report/summary.json
@@ -380,6 +434,7 @@ jobs:
           fi
           {
             echo "## Visual health"
+            if [ "$HEAD_ONLY" = true ]; then echo "Not compared: the parent's render was not cached, so no finding can count as new."; fi
             if jq -e '.health.ok' "$summary" >/dev/null; then
               echo "No new console errors or serious/critical axe nodes."
             else
