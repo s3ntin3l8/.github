@@ -76,7 +76,9 @@ on:
         default: false
       drift-on-miss:
         description: >-
-          drift-check only: what a push does when its parent's render is not cached. By default it renders its own
+          drift-check only: what a push does when its parent's render is not cached. A commit that changes what the
+          render is keyed on (scenes.json, hooks, Dockerfile, baseHarness, cacheKeyFiles) always renders both sides,
+          since it can never hit. Otherwise, by default, it renders its own
           commit alone (once, so later runs find that render sooner) and reports drift as not checked. Set true to
           render the parent too and judge drift, at about twice the time.
         required: false
@@ -191,13 +193,21 @@ jobs:
           if [ -f visual/scenes.json ]; then
             mapfile -t extra < <(jq -r '((.baseHarness // []) + (.cacheKeyFiles // []))[]' visual/scenes.json)
           fi
-          harness=$(git ls-files -s -- visual/scenes.json visual/hooks.mjs visual/host-hooks.sh visual/Dockerfile "${extra[@]}" | sha256sum | cut -c1-16)
+          paths=(visual/scenes.json visual/hooks.mjs visual/host-hooks.sh visual/Dockerfile "${extra[@]}")
+          harness=$(git ls-files -s -- "${paths[@]}" | sha256sum | cut -c1-16)
+          # drift-check: a commit that changes any of those misses its parent's render however long ago the parent ran,
+          # so it renders both sides (below) instead of going unchecked. A diff that fails counts as a change.
+          if [ "$DRIFT" = 1 ]; then
+            if git diff --quiet "$merge_base" HEAD -- "${paths[@]}"; then changed=false; else changed=true; fi
+            echo "harness-changed=$changed" >> "$GITHUB_OUTPUT"
+          fi
           echo "key=visual-kit-base-$merge_base-$harness" >> "$GITHUB_OUTPUT"
           echo "head-key=visual-kit-base-$(git rev-parse HEAD)-$harness" >> "$GITHUB_OUTPUT"
           echo "Base render cache key: visual-kit-base-$merge_base-$harness"
 
       - name: Restore the base render
-        if: ${{ inputs.base-cache && (env.DRIFT != '1' || inputs.drift-on-miss) }}
+        # For drift-check: when a miss should render both sides, so that drift is judged.
+        if: ${{ inputs.base-cache && (env.DRIFT != '1' || inputs.drift-on-miss || steps.base-key.outputs.harness-changed == 'true') }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # visual-kit's own cache root (`$XDG_CACHE_HOME/visual-kit`, set for the check step below).
@@ -205,10 +215,11 @@ jobs:
           key: ${{ steps.base-key.outputs.key }}
 
       - name: Restore the parent's render
+        # The other drift-check case; the two conditions must stay exact opposites on a drift run.
         # Restore only: on a miss this run renders its own commit alone, and the post step of `actions/cache` would
         # save that under the parent's key, an exact hit without the parent's render for every later run.
         id: parent
-        if: ${{ env.DRIFT == '1' && !inputs.drift-on-miss }}
+        if: ${{ env.DRIFT == '1' && !inputs.drift-on-miss && steps.base-key.outputs.harness-changed != 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/visual-kit-cache
