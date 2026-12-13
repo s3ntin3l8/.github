@@ -457,7 +457,7 @@ echo "$NARROW_JSON" > "$STATE/report/summary.json"
 echo '<!-- visual-expect: assets, settings -->' > "$STATE/pr_body"
 run MODE=report NARROWED='the visual-expect of #123 + smoke' DRIFT_COVERS=true
 check "narrowed: says so, with the scenes rendered" has '> **Narrowed check:** 2 scene(s) rendered, from the visual-expect of #123 + smoke: `assets`, `home`.'
-check "narrowed: drift covers the rest" has "The drift check on the default branch covers the rest after the merge."
+check "narrowed: drift covers the rest" has "The drift check on the default branch covers the rest after the merge, when it can judge that push"
 check "narrowed: an expected scene left out is not called a typo alone" has '**Expected, but not rendered:** `settings`. Not part of this narrowed check'
 check "narrowed: still the sticky comment" bash -c "head -n1 '$STATE'/comments/* | grep -qx '<!-- visual-kit:check -->'"
 

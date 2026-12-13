@@ -141,9 +141,10 @@ narrowed_line() {
   if [ -f "$json" ]; then
     scenes=$(jq -r "[.entries[] | $SCENE] | unique | .[]" "$json" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+$') || scenes=""
   fi
+  # shellcheck disable=SC2016 # literal backticks
   rest='The other scenes are not checked at all: the caller does not run `drift-check`.'
   # shellcheck disable=SC2016 # literal backticks
-  if [ "${DRIFT_COVERS:-}" = true ]; then rest='The drift check on the default branch covers the rest after the merge.'; fi
+  if [ "${DRIFT_COVERS:-}" = true ]; then rest='The drift check on the default branch covers the rest after the merge, when it can judge that push (see its `drift` job).'; fi
   if [ -n "$scenes" ]; then
     n=$(printf '%s\n' "$scenes" | wc -l | tr -d ' ')
     # shellcheck disable=SC2016 # literal backticks
