@@ -4,7 +4,8 @@
 #
 #   MODE=start   before rendering: say the check is running, for which commit, since when, with the run link. An
 #                earlier report stays below that line (marked as the previous push's), so the PR never loses it.
-#   MODE=report  after rendering: replace the comment with the report (summary.md) and, when the
+#   MODE=report  after rendering: replace the comment with the report (summary.md), the fork point it was compared
+#                against (BASE_SHA) and, when the
 #                PR body, or an issue the PR closes, states which scenes it means to change
 #                (`<!-- visual-expect: a, b -->`), what changed against that statement. A hidden line records the
 #                scenes this check saw change (`<!-- visual-kit:changed: a, b -->`), for the drift check after merge.
@@ -17,7 +18,7 @@
 #                changes the renderer (DOCKERFILE) is reported, not judged.
 #
 # Environment (from the workflow, never interpolated into a script):
-#   MODE, REPO, PR, GH_TOKEN, RUN_URL, HEAD_SHA, REPORT_PATH, PR_BODY
+#   MODE, REPO, PR, GH_TOKEN, RUN_URL, HEAD_SHA, REPORT_PATH, PR_BODY, BASE_SHA
 #   drift: COMMIT_SHA, PARENT_SHA, DOCKERFILE (PR and PR_BODY are looked up from the commit)
 #   gallery: PAGES_URL (the published report, ending in /), RUN_ID (keeps GitHub's image proxy from showing old images)
 #   tests: NOW (fixed timestamp)
@@ -164,6 +165,9 @@ report() {
         END { print open }')
       if [ -n "$open_fence" ]; then body="$body"$'\n'"$open_fence"; fi
       body="$body"$'\n\n'"_(summary truncated; the full report is in the artifact)_"
+    fi
+    if [[ "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+      body="$body"$'\n\n'"_Compared against the fork point \`${BASE_SHA:0:7}\`: newer commits on the base branch are not part of this diff._"
     fi
   else
     body="## Visual check"$'\n\n'"The check produced no report; see the run log."

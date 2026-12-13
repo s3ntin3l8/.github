@@ -134,6 +134,18 @@ rm "$STATE/report/summary.md" "$STATE/report/summary.json"
 run MODE=report
 check "no report: says so" has "The check produced no report; see the run log."
 
+fresh report-fork-point
+run MODE=report BASE_SHA=0123456789abcdef0123456789abcdef01234567
+check "report: names the fork point it was compared against" has "_Compared against the fork point \`0123456\`: newer commits on the base branch are not part of this diff._"
+
+fresh report-no-fork-point
+run MODE=report BASE_SHA=
+check "report, no fork point: no line" hasnt "fork point"
+
+fresh report-bad-fork-point
+run MODE=report BASE_SHA='$(x)'
+check "report, not a commit id: no line" hasnt "fork point"
+
 # No baselines hint any more: a report that still carries visual-kit's baseline fields (a repo with committed
 # baselines on an older kit) adds no block, whatever the environment says.
 fresh no-baselines-hint

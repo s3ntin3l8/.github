@@ -1,6 +1,7 @@
 name: Visual check
 
-# Renders a repo's touched routes on the merge base and on the PR, diffs them, and reports.
+# Renders a repo's touched routes on the merge base and on the PR, diffs them, and reports. A pull request is
+# checked out at its head, not GitHub's merge commit, so the merge base is its fork point.
 # The mechanics live in s3ntin3l8/visual-kit (the repo's `make visual-check`, see its CONTRACT.md);
 # this workflow only provides the runner, the history the base needs, the artifact and one sticky
 # PR comment. Advisory by design: the job reports, it does not gate. On a push to the default branch (drift-check) it
@@ -132,6 +133,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+          # A pull request's head, not the default merge commit: the merge base of a merge commit is the base branch's
+          # tip, whose render is usually not cached yet. Empty (the event's default) for anything else, and on purpose
+          # for `pull_request_target`, where the head is untrusted code next to a privileged token.
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
 
       - name: Say the check is running
         # Before anything slow, so the PR shows that a check is underway and for which commit. A fork's token is
@@ -141,6 +146,12 @@ jobs:
         uses: s3ntin3l8/.github/.github/actions/visual-check-comment@main
         with:
           mode: start
+
+      - name: Note the fork point
+        # What the comment says the pull request was compared against (visual-kit computes the same merge base).
+        id: fork
+        if: ${{ github.event_name == 'pull_request' }}
+        run: echo "sha=$(git merge-base HEAD "origin/$BASE_REF" || true)" >> "$GITHUB_OUTPUT"
 
       - name: Cache key for the base render
         id: base-key
@@ -272,6 +283,7 @@ jobs:
         with:
           mode: report
           report-path: ${{ inputs.report-path }}
+          base-sha: ${{ steps.fork.outputs.sha }}
 
   # pages: its own job, so the write tokens it needs never meet the PR's code (it only copies the report's static
   # files; publish.sh refuses anything else).
