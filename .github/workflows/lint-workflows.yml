@@ -83,6 +83,9 @@ jobs:
       # (`issue_comment` runs the consumer's default-branch caller), so this is its only gate before @main.
       - name: Run the visual-refresh status harness
         run: bash scripts/test-visual-refresh-status.sh
+      # actions-cache-prune deletes caches in every consumer: its selection runs against a fake gh.
+      - name: Run the actions-cache prune harness
+        run: PATH="$RUNNER_TEMP/venv/bin:$PATH" bash scripts/test-actions-cache-prune.sh
 
       - name: Parse the composite actions
         # actionlint checks workflows, not action.yml: a manifest that is not valid YAML only fails in a caller's run.

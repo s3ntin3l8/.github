@@ -33,6 +33,14 @@ on:
           - stable
           - beta
         default: stable
+      cache-mode:
+        required: false
+        type: choice
+        options:
+          - min
+          - max
+          - 'off'
+        default: min
   workflow_call:
     inputs:
       image-name:
@@ -55,6 +63,14 @@ on:
       release-tag:
         required: false
         type: string
+      # What the build exports to the Actions layer cache (`type=gha`). `min` (the default) keeps
+      # only the layers of the final image; `max` also keeps every intermediate stage, which
+      # rebuilds multi-stage Dockerfiles faster but takes much more of the repo's 10 GB cache
+      # allowance; `off` neither reads nor writes the cache.
+      cache-mode:
+        required: false
+        type: string
+        default: min
       platforms:
         required: false
         type: string
@@ -151,6 +167,7 @@ jobs:
       # invocations (e.g. one for `-api`, one for `-web`) would share a cache scope
       # and step on each other's layers — see build/cache-from below.
       image-slug: ${{ steps.slug.outputs.slug }}
+      cache-mode: ${{ steps.flags.outputs.cache-mode }}
     steps:
       - name: Resolve push flag
         id: flags
@@ -158,7 +175,13 @@ jobs:
           PUSH_EDGE: ${{ inputs.push-edge }}
           PUSH_RELEASE: ${{ inputs.push-release }}
           RELEASE_CHANNEL: ${{ inputs.release-channel }}
+          CACHE_MODE: ${{ inputs.cache-mode }}
         run: |
+          cache_mode="${CACHE_MODE:-min}"
+          case "$cache_mode" in
+            min|max|off) echo "cache-mode=$cache_mode" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::cache-mode must be min, max or off, got '$cache_mode'"; exit 1 ;;
+          esac
           if [[ "$PUSH_RELEASE" == "true" && "$RELEASE_CHANNEL" != "stable" && "$RELEASE_CHANNEL" != "beta" ]]; then
             echo "::error::release-channel must be stable or beta when push-release is true"
             exit 1
@@ -383,8 +406,9 @@ jobs:
           # matters when a caller invokes this workflow more than once in the same run
           # (one image per invocation); for the typical single-image call the prefix
           # is just a longer, equally-unique scope.
-          cache-from: type=gha,scope=${{ needs.prepare.outputs.image-slug }}-${{ steps.arch.outputs.slug }}
-          cache-to: type=gha,mode=max,scope=${{ needs.prepare.outputs.image-slug }}-${{ steps.arch.outputs.slug }}
+          # `cache-mode: off` renders both as empty, which the action treats as unset.
+          cache-from: ${{ needs.prepare.outputs.cache-mode != 'off' && format('type=gha,scope={0}-{1}', needs.prepare.outputs.image-slug, steps.arch.outputs.slug) || '' }}
+          cache-to: ${{ needs.prepare.outputs.cache-mode != 'off' && format('type=gha,mode={0},scope={1}-{2}', needs.prepare.outputs.cache-mode, needs.prepare.outputs.image-slug, steps.arch.outputs.slug) || '' }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ inputs.image-name }},push-by-digest=true,name-canonical=true,push=${{ needs.prepare.outputs.push }}
 
       - name: Export digest

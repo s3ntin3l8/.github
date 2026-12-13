@@ -205,6 +205,22 @@ run_flow "${PLAIN[@]}" "Log out of the Container registry"; check "flow succeeds
 [ "$(tail -n 1 "$CALL_LOG")" = "docker logout" ]; check "and of Docker Hub, last" $?
 end_case
 
+echo "j) prepare resolves cache-mode: empty means min, unknown values fail"
+python3 - "$WORKFLOW" "$TMP/steps" <<'PY'
+import sys, yaml
+for step in yaml.safe_load(open(sys.argv[1]))["jobs"]["prepare"]["steps"]:
+    if step.get("name") == "Resolve push flag":
+        open(f"{sys.argv[2]}/flags.sh", "w").write(step["run"])
+PY
+for pair in ':min' 'min:min' 'max:max' 'off:off' 'MAX:' 'all:'; do
+  new_case
+  CACHE_MODE=${pair%%:*} PUSH_EDGE=false PUSH_RELEASE=false RELEASE_CHANNEL=stable run_flow flags; rc=$?
+  want=${pair#*:}
+  if [ -n "$want" ]; then [ $rc -eq 0 ] && grep -qx "cache-mode=$want" "$GITHUB_OUTPUT"; else [ $rc -ne 0 ]; fi
+  check "cache-mode '${pair%%:*}' -> ${want:-rejected}" $?
+  end_case
+done
+
 echo
 echo "passed: $PASS, failed: $FAIL"
 [ "$FAIL" -eq 0 ]
