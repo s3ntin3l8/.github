@@ -81,7 +81,8 @@ Multi-arch builds (amd64/arm64), GHCR push, and Cosign signing.
 - **Signing:** keyless cosign v3 (pinned to `v3.1.3`); the signature is stored as an OCI referrer of the image digest. Verify with `cosign verify <image>@<digest> --certificate-identity 'https://github.com/s3ntin3l8/.github/.github/workflows/docker-publish.yml@refs/heads/main' --certificate-oidc-issuer https://token.actions.githubusercontent.com`. Images signed before the move to v3 (#153) carry a `.sig` tag instead, which v3 still verifies. There is one signature per digest; a transient fault of GitHub's OIDC token endpoint is retried (4 attempts), any other signing error fails at once.
 - **Caller permissions (required):** `contents: read`, `packages: write`, `id-token: write`.
 - **Secrets:** `REGISTRY_USERNAME`/`REGISTRY_TOKEN` (optional; falls back to `GITHUB_TOKEN`) — pass via `secrets: inherit`. `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` (optional) authenticate base-image pulls from Docker Hub; without them pulls are anonymous and may hit the rate limit (429). Use a read-only ("Public Repo Read-only") access token.
-- **Inputs:** `image-name` (required), `push-edge`, `push-release`, `release-tag` (a component-prefixed release-please tag such as `app-v1.2.3` works: the prefix is stripped before the semver image tags are derived), `platforms`, `dockerfile`, `build-args`, `audit-command`.
+- **Inputs:** `image-name` (required), `push-edge`, `push-release`, `release-tag` (a component-prefixed release-please tag such as `app-v1.2.3` works: the prefix is stripped before the semver image tags are derived), `platforms`, `dockerfile`, `build-args`, `audit-command`, `cache-mode`.
+- **Layer cache (`cache-mode`, default `min`):** what a build stores in the Actions cache (`type=gha`, one scope per image and architecture). `min` keeps only the layers of the final image; `max` also keeps every intermediate stage, so a multi-stage build reuses more but takes much more of the repository's 10 GB cache allowance; `off` neither reads nor writes the cache. With `min`, a multi-stage build may re-run its earlier stages that `max` would have restored; set `cache-mode: max` for the previous behaviour. Entries already written by `max` age out, or are removed by [Actions-Cache-Prune](#actions-cache-prune).
 - **Built commit:** the build always receives `COMMIT_SHA=<the commit it checked out>` (the tag's commit for a release build). Use that for a build stamp instead of `${{ github.sha }}`, which is the commit that triggered the *caller* and differs on a manual dispatch or a rebuild of an older tag. `COMMIT_DATE=<that commit's committer date, ISO 8601>` is passed the same way, for a build-date stamp (`github.event.head_commit.timestamp` is the trigger's, and null on a manual dispatch). Declare `ARG COMMIT_SHA` / `ARG COMMIT_DATE` where you consume them and map them to your app's own name inside the Dockerfile (e.g. `ENV APP_GIT_SHA=$COMMIT_SHA`); never pass `${{ github.sha }}` (or any SHA) as a `build-args` entry. The image's `org.opencontainers.image.revision` label is set to the same commit.
 - **Audit gate (`audit-command`, optional):** a command that must pass before the release tags exist. The merge job assembles the manifest under a throwaway `audit-<run>-<attempt>` tag, runs the command (`bash -e -o pipefail`, 10-minute limit) from the checked-out source root with the candidate `<registry>/<image>@sha256:...` appended as its last argument (also `$IMAGE_REF`), then signs **that digest** and promotes it to the release tags, failing unless every tag resolves to it. A failing command creates no release tag and no signature, but the `audit-*` candidate tag has already been pushed and stays pullable (`docker-publish` never removes candidate tags; `ghcr-cleanup` prunes them once they are older than its `audit-retention`, 7 days by default, so run that on the package). `image-audit/` is kept as the `release-image-audit-<image-slug>` artifact (90 days) when present. Empty (the default) keeps the plain flow (create tags, then sign). The command is code from the repository being built, but it runs with more than a Dockerfile build gets: the job's registry login and `id-token: write`. Only pass a command you would trust with those. Example: `audit-command: python -m scripts.audit_release_image --output image-audit`.
 - **Build-arg check:** each `build-args` key is checked against `dockerfile`. The build **fails** when the final stage references `$X` without its own `ARG X` (the value would be silently empty) and **warns** when `X` appears nowhere in the Dockerfile. An arg consumed only in a builder stage (baked into a bundle) is fine.
@@ -102,6 +103,44 @@ Automated versioning and changelogs.
 Prunes a GHCR package on a schedule: dangling untagged versions, `sha-*` build tags beyond the newest N, old `audit-<run>-<attempt>` candidate tags (left behind by `docker-publish`'s `audit-command` flow; a promoted image only loses the tag, a superseded or failed-audit image goes with it).
 - **Caller permissions (required):** `packages: write`.
 - **Inputs:** `package-name` (required), `package-type`, `dry-run` (default `false`: log what would be deleted), `keep-n-sha-tagged` (default `10`), `audit-retention` (default `7 days`), `min-versions-to-keep` (accepted, ignored).
+
+### [Actions-Cache-Prune](.github/workflows/actions-cache-prune.yml)
+Keeps a repository under the 10 GB Actions-cache limit, past which GitHub evicts least-recently-used entries, the ones you wanted included. It deletes caches of **closed pull requests**, caches **not accessed for `max-age-days`**, and, for the prefixes you list, all but the most recently used few. It logs each deletion with its reason, and the cache usage before and after (GitHub refreshes that figure every few minutes, so the "after" value lags; the summary line also gives the bytes freed).
+- **Caller permissions (required):** `actions: write`, `pull-requests: read`.
+- **Inputs:** `max-age-days` (default `7`; `0` turns the age rule off. GitHub itself removes entries unused for 7 days, so use a smaller value to make this rule bite), `prune-prefixes` (newline list of key prefixes, default none), `keep` (default `3`), `dry-run` (default `false`: log what would be deleted), `runner`.
+- **`prune-prefixes`:** a prefix is matched literally against the start of the key. `keep` counts per prefix **and ref**, so entries of an open pull request never push out the default branch's, and "newest" means last accessed, not created. Use narrow prefixes (`setup-go-`, not `setup-`, which would rank Go, Python and Node setup caches together). Do not list `buildkit-blob` with a small `keep`: those are the individual layers of the Docker build cache, and keeping three of them discards the cache.
+
+Adopt it with one caller, `.github/workflows/actions-cache-prune.yml`, that sweeps weekly and when a pull request closes:
+
+```yaml
+name: Actions cache prune
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        type: boolean
+        default: true
+
+jobs:
+  prune:
+    # A fork's or Dependabot's closed-PR run may get a read-only token; the weekly run covers it.
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+    permissions:
+      actions: write
+      pull-requests: read
+    uses: s3ntin3l8/.github/.github/workflows/actions-cache-prune.yml@main
+    with:
+      prune-prefixes: |
+        visual-kit-base-
+      keep: 3
+      dry-run: ${{ inputs.dry-run || false }}
+```
+
+Run it once by hand with `dry-run` ticked when adopting it.
 
 ### [Dependency Review](.github/workflows/dependency-review.yml)
 Checks for vulnerable dependencies and license policy violations in PRs.

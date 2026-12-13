@@ -16,7 +16,8 @@ here is live in every consumer's *next* CI run — there is no staging.** Theref
 - **Reusable workflows can't run standalone.** This repo's CI (`lint-workflows.yml`) runs
   actionlint, zizmor and `hermes-harness` (`scripts/test-hermes-review.sh`, which runs
   `hermes-review.yml`'s own steps against a fake `gh` and a fake Hermes; the same job also runs
-  `scripts/test-docker-publish-merge.sh` for `docker-publish.yml`'s merge job); all three are
+  `scripts/test-docker-publish-merge.sh` for `docker-publish.yml`'s merge job and
+  `scripts/test-actions-cache-prune.sh` for `actions-cache-prune.yml`); all three are
   required to merge. For any other workflow, and for a final check of Hermes changes, the
   real test is a consumer: point a throwaway branch in a consumer repo (e.g. `runway`)
   at your feature ref — `uses: s3ntin3l8/.github/.github/workflows/<x>.yml@<your-branch>` —
@@ -44,7 +45,7 @@ here is live in every consumer's *next* CI run — there is no staging.** Theref
   hiding behind an action bump (cosign-installer v4 installs cosign v3, #153).
 - **Caller file names.** A consumer's caller is named after the reusable workflow it calls, in
   `.github/workflows/`: `release-please.yml`, `ghcr-cleanup.yml`, `claude-code.yml`,
-  `hermes.yml`, `codeql.yml`, `dependency-review.yml`; CI is `ci.yml` or `ci-cd.yml`. Mullion's
+  `hermes.yml`, `codeql.yml`, `dependency-review.yml`, `actions-cache-prune.yml`; CI is `ci.yml` or `ci-cd.yml`. Mullion's
   **Run** button finds the release workflow by the exact name `release-please.yml`, and the
   caller must declare `workflow_dispatch:` (next to `push: branches: [main]`) or GitHub
   rejects the dispatch with a 422. Rename the file only, never its `name:` or job ids, so
@@ -71,6 +72,7 @@ When you change what permissions a workflow needs, update the per-workflow
 | `codeql` | `actions: read`, `contents: read`, `security-events: write` |
 | `release-please` | `contents: write`, `pull-requests: write` |
 | `ghcr-cleanup` | `packages: write` |
+| `actions-cache-prune` | `actions: write`, `pull-requests: read` |
 | `dependency-review` | `contents: read` |
 | `hermes-review` | `contents: read` (all `gh` calls use the Hermes App token) |
 | `visual-refresh` | `contents: write`, `pull-requests: write`, `actions: write` (self-approves its own bot-branch runs) |
@@ -91,7 +93,7 @@ comment only works once the caller is on `main`.
 - `.github/workflows/*.yml` — reusable workflows (`workflow_call`; `hermes.yml` and
   `repo-settings-audit.yml` are this repo's own callers/jobs, not reusable): `ci-python`,
   `ci-node`, `ci-go`, `ci-tauri`, `docker-publish`, `codeql`, `release-please`,
-  `ghcr-cleanup`, `dependency-review`, `visual-check`, `visual-refresh`.
+  `ghcr-cleanup`, `actions-cache-prune`, `dependency-review`, `visual-check`, `visual-refresh`.
 - `blueprints/python/` — files to **copy into** a new project (Makefile,
   `pre-commit.yaml`, `pyproject.toml`, README template). These are parallel copies of
   what the **[`python-backend-template`](https://github.com/s3ntin3l8/python-backend-template)**
