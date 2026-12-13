@@ -976,9 +976,17 @@ fresh_round
 expect "history: a failed fetch is stated" has "earlier review comments could NOT be fetched"
 expect "history: what was fetched is still given" has "owner-review-body"
 expect "history: a failed fetch still dispatches" grep -q "completed" "$TMP/log.history"
+expect "history: entries found despite a failed fetch are not called none" lacks "No earlier reviews"
+rm -f "$FAKE_HISTORY_DIR"/*
+fresh_round
+expect "history: nothing from a partial fetch is not called none" lacks "No earlier reviews"
+unset FAKE_HISTORY_FAIL
+fresh_round
+expect "history: a complete, empty history says so" has "No earlier reviews or review comments"
 export FAKE_HISTORY_FAIL="reviews comments"
 fresh_round
 expect "history: both fetches failing is stated" has "earlier reviews and review comments could NOT be fetched"
+expect "history: two failed fetches are not called none" lacks "No earlier reviews"
 expect "history: a failure does not send the reviewer to gh" lacks "(gh)"
 expect "history: gh's error text stays out of the message" lacks "history-error-text"
 unset FAKE_HISTORY_FAIL FAKE_HISTORY_DIR
