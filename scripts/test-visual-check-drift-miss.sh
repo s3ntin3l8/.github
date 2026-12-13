@@ -16,7 +16,8 @@ import sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
 check = next(s for s in jobs["visual-check"]["steps"] if s.get("id") == "check")
 open(sys.argv[2] + "/check.sh", "w").write(check["run"])
-open(sys.argv[2] + "/verdict.sh", "w").write(jobs["drift"]["steps"][0]["run"])
+verdict = next(s for s in jobs["drift"]["steps"] if s.get("name") == "Drift verdict")
+open(sys.argv[2] + "/verdict.sh", "w").write(verdict["run"])
 PY
 
 # The fake make logs its arguments, writes a report and, unless NO_FILE is set, visual-kit's `cached-head` marker.
