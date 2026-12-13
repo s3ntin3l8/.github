@@ -11,6 +11,10 @@ inputs:
     description: "report: the folder holding summary.md and summary.json."
     required: false
     default: ''
+  base-sha:
+    description: "report: the fork point the pull request was compared against; the comment names it."
+    required: false
+    default: ''
   parent-sha:
     description: "drift: the parent commit the pushed commit was checked against."
     required: false
@@ -50,6 +54,7 @@ runs:
         PR_BODY: ${{ github.event.pull_request.body }}
         COMMIT_SHA: ${{ github.sha }}
         PARENT_SHA: ${{ inputs.parent-sha }}
+        BASE_SHA: ${{ inputs.base-sha }}
         DOCKERFILE: ${{ inputs.dockerfile }}
         PAGES_URL: ${{ inputs.pages-url }}
         RUN_ID: ${{ github.run_id }}
