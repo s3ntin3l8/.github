@@ -138,6 +138,26 @@ run_case max-age-days=0 keep=0 prune-prefixes=$'buildkit.blob\ngo-\nsetup-go-'
 # shellcheck disable=SC2086
 [ "$(deleted)" = "$(sorted $CLOSED 11956674885)" ]; check "only setup-go- matches" $?
 
+echo "e2) a prefix that matches nothing, or fewer entries than keep, deletes nothing extra"
+run_case max-age-days=0 keep=100 prune-prefixes=$'visual-kit-base-\nno-such-prefix-'
+# shellcheck disable=SC2086
+[ $RC -eq 0 ] && [ "$(deleted)" = "$(sorted $CLOSED)" ]; check "only closed-PR caches" $?
+
+echo "e3) an entry whose last access is unknown is neither stale nor over keep"
+REAL_FIXTURE=$FIXTURE
+FIXTURE="$TMP/unknown.json"
+jq 'map(if .id == 11956674885 then .lastAccessedAt = null
+        elif .id == 12029950873 then .lastAccessedAt = "0001-01-01T00:00:00Z"
+        elif .id == 12029952661 then .lastAccessedAt = "not a time"
+        elif .id == 12029974316 then .lastAccessedAt = null
+        else . end)' "$REAL_FIXTURE" > "$FIXTURE"
+run_case keep=0 prune-prefixes=$'setup-go-\nvisual-kit-base-'
+check "succeeds" $RC
+! grep -Eq '/caches/(11956674885|12029950873|12029952661)$' "$CASE/calls"; check "keeps them" $?
+grep -q '/caches/12029974316$' "$CASE/calls"; check "a closed PR's entry still goes" $?
+grep -q '/caches/12030461541$' "$CASE/calls"; check "the others are still pruned" $?
+FIXTURE=$REAL_FIXTURE
+
 echo "f) a cache that is already gone is not a failure"
 FAKE_DELETE_FAIL=12029974316:404 run_case max-age-days=0
 check "succeeds" $RC

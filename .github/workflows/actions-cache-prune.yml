@@ -45,11 +45,18 @@ jobs:
   prune:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
+    # One sweep at a time per repository. Only one run can wait, and a newer one replaces it,
+    # which loses nothing because every run sweeps everything. Dry runs queue apart, so that one
+    # never replaces a real run.
+    concurrency:
+      group: actions-cache-prune-${{ github.repository }}-${{ inputs.dry-run }}
+      cancel-in-progress: false
     permissions:
       actions: write # list and delete caches
       pull-requests: read # tell closed pull requests from open ones
     steps:
       - name: Prune Actions caches
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -102,7 +109,9 @@ jobs:
             --argjson now "$now" \
             --argjson days "$MAX_AGE_DAYS" \
             --argjson keep "$KEEP" '
-            def epoch: sub("\\.[0-9]+"; "") | fromdateiso8601;
+            # null for a missing, unparseable or zero timestamp: its age is unknown, so neither
+            # the age rule nor the keep rule may delete the entry.
+            def epoch: try (sub("\\.[0-9]+"; "") | fromdateiso8601 | if . > 0 then . else null end) catch null;
             ($closed | split("\n") | map(select(length > 0))) as $closed
             | ($prefixes | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $prefixes
             | map(
@@ -110,7 +119,7 @@ jobs:
                 | . + {reason: (
                     ((.ref | capture("^refs/pull/(?<n>[0-9]+)/").n) // null) as $pr
                     | if $pr != null and ($closed | index($pr)) != null then "closed-pr"
-                      elif $days > 0 and ($now - .used) > ($days * 86400) then "stale"
+                      elif $days > 0 and .used != null and ($now - .used) > ($days * 86400) then "stale"
                       else null end)}
               )
             # The keep rule ranks only what survives the two rules above, and ranks each ref on
@@ -118,7 +127,7 @@ jobs:
             | . as $all
             | ( [ $prefixes[] as $p
                   | $all
-                  | map(select(.reason == null and (.key | startswith($p))))
+                  | map(select(.reason == null and .used != null and (.key | startswith($p))))
                   | group_by(.ref)[]
                   | sort_by([.used, (.createdAt | epoch), .id]) | reverse
                   | .[$keep:][]
