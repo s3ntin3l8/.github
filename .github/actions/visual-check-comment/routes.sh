@@ -1,0 +1,89 @@
+# shellcheck shell=bash
+# comment.sh's MODE=routes: which scenes a pull request's check has to render (visual-check.yml's `narrow-prs`).
+# The answer is the output `routes`: the scenes of the PR's visual-expect plus SMOKE_ROUTES, or empty, which renders
+# every scene. Empty is the answer to every doubt, since a scene left out is only checked after the merge.
+# Sourced by comment.sh, after expect.sh. Runs in the checkout of the PR's head.
+
+# The same matching as visual-kit's `--routes`: a scene name, or a path that matches itself and everything below it.
+# $1 route; stdin "name<TAB>path" lines of the check scenes. Prints the names it selects.
+select_scenes() {
+  local route=$1 r name path
+  r=$route
+  while [[ "$r" == */ ]]; do r=${r%/}; done
+  r=${r:-/}
+  while IFS=$'\t' read -r name path; do
+    path=${path%%[?#]*}
+    while [[ "$path" == */ ]]; do path=${path%/}; done
+    path=${path:-/}
+    if [ "$name" = "$route" ] || [ "$path" = "$r" ] || [[ "$path" == "$r"/* ]]; then printf '%s\n' "$name"; fi
+  done
+}
+
+# A marker word or smoke entry as it may be printed: anything but plain characters is dropped.
+plain() { printf '%s' "$1" | tr -cd 'A-Za-z0-9._/-' | cut -c1-80; }
+
+routes() {
+  local config=visual/scenes.json extra scenes found tmp source line word rc entry names routes="" selected="" smoke=0 n
+  out() { if [ -n "${GITHUB_OUTPUT:-}" ]; then printf '%s\n' "$1" >> "$GITHUB_OUTPUT"; fi; }
+  note() { say "$1"; printf '%s\n' "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
+  all() { note "Rendering all scenes: $1."; }
+  add() { case ",$routes," in *",$1,"*) ;; *) routes="${routes:+$routes,}$1" ;; esac; }
+
+  # The drift check does not judge a fork's PR (it has no record of what was checked), so nothing would cover the rest.
+  [ "${FORK:-}" != true ] || { all "the pull request comes from a fork"; return 0; }
+  [ -f "$config" ] || { all "there is no $config"; return 0; }
+  [[ "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || { all "the fork point is unknown"; return 0; }
+  # The same paths the base render's cache key is made of (visual-check.yml, "Cache key for the base render").
+  extra=$(jq -r '((.baseHarness // []) + (.cacheKeyFiles // []))[]' "$config") || { all "$config is unreadable"; return 0; }
+  local paths=(visual/scenes.json visual/hooks.mjs visual/host-hooks.sh visual/Dockerfile)
+  while IFS= read -r entry; do [ -z "$entry" ] || paths+=("$entry"); done <<< "$extra"
+  rc=0
+  git diff --quiet "$BASE_SHA" HEAD -- "${paths[@]}" || rc=$?
+  [ "$rc" -ne 1 ] || { all "the pull request changes the render harness"; return 0; }
+  [ "$rc" -eq 0 ] || { all "the harness could not be compared with the fork point"; return 0; }
+  # The scenes a check renders (visual-kit: the `check` tag, on by default; a loop-only scene has no shot).
+  scenes=$(jq -r '.scenes[] | select(((.tags // ["check", "audit"]) | index("check")) != null and .stills != false) | "\(.name)\t\(.path)"' "$config") ||
+    { all "$config is unreadable"; return 0; }
+
+  live_body
+  tmp=$(mktemp) || { all "no temporary file"; return 0; }
+  expected_marker > "$tmp"
+  found=$(cat "$tmp"); rm -f "$tmp"
+  [ -z "$UNREAD" ] || { all "could not read $UNREAD"; return 0; }
+  [ -n "$found" ] || { all "no visual-expect marker"; return 0; }
+  source=${found%%$'\t'*}
+  line=${found#*$'\t'}
+  names=$(printf '%s' "$line" | sed -E 's/<!--[[:space:]]*visual-expect://; s/-->$//' | tr ',[:space:]' '\n' | sed '/^$/d')
+  [ -n "$names" ] || { all "the visual-expect of $source names no scene"; return 0; }
+  while IFS= read -r word; do
+    [ "$word" != none ] || continue
+    if ! [[ "$word" =~ ^[A-Za-z0-9._-]+$ ]] || ! grep -qxF -- "$word" <<< "$(cut -f1 <<< "$scenes")"; then
+      all "\`$(plain "$word")\` in the visual-expect of $source is not a check scene in $config"
+      return 0
+    fi
+    add "$word"
+    selected="$selected$word"$'\n'
+  done <<< "$names"
+
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    local hit
+    hit=$(printf '%s\n' "$scenes" | select_scenes "$entry")
+    # An entry that selects nothing would be dead weight, and on its own would fail the run ("no scene matches").
+    if [ -z "$hit" ] || ! [[ "$entry" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+      echo "::warning::smoke-routes entry '$(plain "$entry")' matches no check scene in $config; ignored."
+      continue
+    fi
+    add "$entry"
+    selected="$selected$hit"$'\n'
+    smoke=1
+  done < <(printf '%s\n' "${SMOKE_ROUTES:-}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+
+  [ -n "$routes" ] || { all "the visual-expect of $source expects no change and smoke-routes selects nothing"; return 0; }
+  n=$(printf '%s' "$selected" | sed '/^$/d' | sort -u | wc -l | tr -d ' ')
+  local reason="the visual-expect of $source"
+  [ "$smoke" = 0 ] || reason="$reason + smoke"
+  note "Narrowed to $n scene(s) from $reason: ROUTES=$routes"
+  out "routes=$routes"
+  out "reason=$reason"
+}

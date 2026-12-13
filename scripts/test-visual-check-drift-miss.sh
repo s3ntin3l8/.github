@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Exercises visual-check.yml's cache-key step, restore conditions, `check` step and the `drift` job's verdict around a
-# parent cache miss, against a fake make. The steps are extracted from the YAML; that path only runs on a consumer's
-# default branch. Needs PyYAML and jq.
+# parent cache miss, and the narrowing of a pull request's check (`narrow-prs`) from the routes step to the `make`
+# call, against a fake make and a fake gh. The steps are extracted from the YAML: a parent cache miss only happens on a
+# consumer's default branch, and no run here has a consumer's demo. Needs PyYAML and jq.
 #
 # Usage: scripts/test-visual-check-drift-miss.sh
 set -uo pipefail
@@ -17,24 +18,57 @@ import sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
 steps = jobs["visual-check"]["steps"]
 check = next(s for s in steps if s.get("id") == "check")
+narrow = next(s for s in steps if s.get("id") == "narrow")
+report = next(s for s in steps if s.get("name") == "Comment the summary on the PR")
 key = next(s for s in steps if s.get("id") == "base-key")
 open(sys.argv[2] + "/key.sh", "w").write(key["run"])
 # The two restore steps' `if:`, evaluated for every drift case: exactly one may run. Both would let the post step of
 # `actions/cache` file a head-only render under the parent's key.
 import itertools, re
-restore = [next(s for s in steps if s.get("name") == n)["if"] for n in ("Restore the base render", "Restore the parent's render")]
-def runs(expr, drift, on_miss, changed):
+names = ("Restore the base render", "Restore the parent's render", "Restore the base render for a narrowed check")
+restore = [next(s for s in steps if s.get("name") == n) for n in names]
+def runs(expr, values):
     e = expr.strip().removeprefix("${{").removesuffix("}}")
-    for name, value in (("env.DRIFT", repr(drift)), ("inputs.drift-on-miss", str(on_miss)), ("inputs.base-cache", "True"),
-                        ("steps.base-key.outputs.harness-changed", repr(changed))):
-        e = e.replace(name, value)
+    for name, value in values.items():
+        e = e.replace(name, repr(value))
     e = re.sub(r"!(?!=)", " not ", e.replace("&&", " and ").replace("||", " or "))
     return bool(eval(e.strip()))
-for drift, on_miss, changed in itertools.product(("0", "1"), (False, True), ("", "false", "true")):
-    base, parent = (runs(x, drift, on_miss, changed) for x in restore)
+# A narrowed check is a pull request's, so never a drift run.
+cases = [(d, m, c, "") for d, m, c in itertools.product(("0", "1"), (False, True), ("", "false", "true"))]
+cases += [("0", m, "", "assets") for m in (False, True)]
+for drift, on_miss, changed, routes in cases:
+    got = tuple(runs(s["if"], {"env.DRIFT": drift, "inputs.drift-on-miss": on_miss, "inputs.base-cache": True,
+                               "steps.base-key.outputs.harness-changed": changed, "steps.narrow.outputs.routes": routes}) for s in restore)
     want_parent = drift == "1" and not on_miss and changed != "true"
-    if (base, parent) != (not want_parent, want_parent):
-        sys.exit(f"FAIL: restore conditions for DRIFT={drift} drift-on-miss={on_miss} harness-changed={changed!r}: base={base} parent={parent}")
+    want = (not want_parent and not routes, want_parent, bool(routes))
+    if got != want:
+        sys.exit(f"FAIL: restore conditions for DRIFT={drift} drift-on-miss={on_miss} harness-changed={changed!r} routes={routes!r}: {got}, want {want}")
+# A narrowed run restores the full render's key and never saves under it.
+if not restore[2]["uses"].startswith("actions/cache/restore@") or restore[2]["with"] != restore[1]["with"]:
+    sys.exit("FAIL: the narrowed restore must be restore-only, on the same key and path")
+# Narrowing is opt-in, for pull requests only, and an explicit `routes` wins.
+for event, on, explicit in itertools.product(("pull_request", "push", "pull_request_target", "workflow_dispatch"), (False, True), ("", "a")):
+    got = runs(narrow["if"], {"inputs.narrow-prs": on, "inputs.routes": explicit, "github.event_name": event})
+    if got != (on and not explicit and event == "pull_request"):
+        sys.exit(f"FAIL: the routes step for {event} narrow-prs={on} routes={explicit!r}: {got}")
+inputs = yaml.safe_load(open(sys.argv[1]))[True]["workflow_call"]["inputs"]
+if inputs["narrow-prs"]["default"] is not False or inputs["smoke-routes"]["default"] != "":
+    sys.exit("FAIL: narrowing must be off by default")
+wiring = {"check ROUTES": (check["env"]["ROUTES"], "${{ steps.narrow.outputs.routes || inputs.routes }}"),
+          "comment reason": (report["with"]["narrowed"], "${{ steps.narrow.outputs.reason }}"),
+          "smoke-routes": (narrow["with"]["smoke-routes"], "${{ inputs.smoke-routes }}"),
+          "harness base": (narrow["with"]["base-sha"], "${{ steps.fork.outputs.sha }}")}
+for what, (got, want) in wiring.items():
+    if got != want:
+        sys.exit(f"FAIL: {what} is {got!r}, want {want!r}")
+if not narrow["continue-on-error"] or narrow["with"]["mode"] != "routes":
+    sys.exit("FAIL: a failed routes step must not fail the check")
+# The harness paths of the routes step are the cache key's.
+import pathlib
+want = re.search(r"paths=\((visual/[^\n]*?) \"\$\{extra\[@\]\}\"\)", key["run"]).group(1)
+routes_sh = (pathlib.Path(sys.argv[1]).parents[1] / "actions/visual-check-comment/routes.sh").read_text()
+if f"paths=({want})" not in routes_sh:
+    sys.exit(f"FAIL: routes.sh and the cache key disagree on the harness paths ({want})")
 open(sys.argv[2] + "/check.sh", "w").write(check["run"])
 verdict = next(s for s in jobs["drift"]["steps"] if s.get("name") == "Drift verdict")
 open(sys.argv[2] + "/verdict.sh", "w").write(verdict["run"])
@@ -157,6 +191,130 @@ key push BEFORE="$before"
 check "key: a multi-commit push is compared with where it started" out "harness-changed=true"
 key pr DRIFT=0
 check "key: no drift, nothing to compare" noout harness-changed
+
+# ── narrow-prs: the routes step (comment.sh MODE=routes), then the check step with what it wrote ────────────
+cat > "$TMP/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  "pr view "*"--json body"*) cat "$STATE/pr_body" 2>/dev/null || exit 1 ;;
+  "pr view "*"--json closingIssuesReferences"*) [ -e "$STATE/closes-denied" ] && exit 1; cat "$STATE/closes" 2>/dev/null; true ;;
+  "issue view "*) cat "$STATE/issue-$3" 2>/dev/null || exit 1 ;;
+  *) echo "UNEXPECTED gh $*" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$TMP/bin/gh"
+N="$TMP/narrow"
+git init -q "$N"
+n() { git -C "$N" -c user.name=t -c user.email=t@example.invalid "$@"; }
+put() { mkdir -p "$N/$(dirname "$1")"; printf '%s\n' "$2" > "$N/$1"; n add -A; n commit -q -m "$1"; }
+SCENES='{"baseHarness":["scripts/demo"],"cacheKeyFiles":["package-lock.json"],"scenes":[
+  {"name":"assets-grid","path":"/assets?view=grid","tags":["check"]},
+  {"name":"assets","path":"/assets"},
+  {"name":"asset-detail","path":"/assets/7","tags":["check","audit"]},
+  {"name":"settings","path":"/settings"},
+  {"name":"landing","path":"/","tags":["presentation"]},
+  {"name":"loop-only","path":"/loop","stills":false}]}'
+put visual/scenes.json "$SCENES"
+put package-lock.json one
+put scripts/demo/seed.sh one
+put app.js one
+FORK_POINT=$(n rev-parse HEAD)
+put app.js two
+APP=$(n rev-parse HEAD)
+
+# setup <name>: a fresh state whose PR closes #123, which expects assets-grid.
+setup() {
+  export STATE="$TMP/narrow-$1"
+  rm -rf "$STATE"; mkdir -p "$STATE"
+  n reset -q --hard "$APP"
+  echo 'Closes #123' > "$STATE/pr_body"
+  echo 123 > "$STATE/closes"
+  echo 'Spec. <!-- visual-expect: assets-grid -->' > "$STATE/issue-123"
+}
+# narrow [VAR=value…]: the routes step, then the check step with its `routes` output, as the workflow chains them.
+narrow() {
+  : > "$STATE/out"; : > "$STATE/summary"; : > "$STATE/make"; rm -rf "$N/visual/.out"
+  (cd "$N" && env PATH="$TMP/bin:$PATH" MODE=routes REPO=o/r PR=7 PR_BODY= BASE_SHA="$FORK_POINT" FORK=false \
+    SMOKE_ROUTES=assets,asset-detail GITHUB_OUTPUT="$STATE/out" GITHUB_STEP_SUMMARY="$STATE/summary" "$@" \
+    bash "$ROOT/.github/actions/visual-check-comment/comment.sh" > "$STATE/stdout" 2>&1)
+  local rc=$? routes
+  routes=$(sed -n 's/^routes=//p' "$STATE/out")
+  [ "$rc" = 0 ] && (cd "$N" && env PATH="$TMP/bin:$PATH" DRIFT=0 PARENT_MISSED=0 PARENT= BASE_REF=main TARGET=visual-check \
+    ROUTES="$routes" HEALTH_GATE=0 REPORT_PATH=visual/.out/check/report RUNNER_TEMP="$STATE" GITHUB_OUTPUT="$STATE/check-out" \
+    GITHUB_STEP_SUMMARY="$STATE/check-summary" bash --noprofile --norc -eo pipefail "$TMP/check.sh" >> "$STATE/stdout" 2>&1)
+  echo $? > "$STATE/rc"
+}
+narrowed() { grep -qx 0 "$STATE/rc" && made "BASE=origin/main ROUTES=$1 CACHE_HEAD="; }
+# everything <reason>: make got no ROUTES, and the log says why.
+everything() { grep -qx 0 "$STATE/rc" && made "BASE=origin/main CACHE_HEAD=" && grep -qF -- "Rendering all scenes: $1" "$STATE/stdout" && ! grep -q '^reason=' "$STATE/out"; }
+
+setup issue; narrow
+check "narrow: the closing issue's scenes, then the smoke set" narrowed assets-grid,assets,asset-detail
+check "narrow: logs the decision" grep -qF "Narrowed to 3 scene(s) from the visual-expect of #123 + smoke" "$STATE/stdout"
+check "narrow: and in the job summary" grep -q "Narrowed to 3" "$STATE/summary"
+check "narrow: hands the reason to the comment" out "reason=the visual-expect of #123 + smoke"
+
+setup body; echo '<!-- visual-expect: settings --> then <!-- visual-expect: assets -->' > "$STATE/pr_body"; narrow
+check "narrow: the PR body beats the issue, and only its first marker counts" narrowed settings,assets,asset-detail
+
+setup event-body; rm "$STATE/pr_body"; narrow PR_BODY='<!-- visual-expect: settings -->' SMOKE_ROUTES=
+check "narrow: the event's body when the live one cannot be read" narrowed settings
+
+setup dedup; echo '<!-- visual-expect: asset-detail, assets-grid,asset-detail -->' > "$STATE/pr_body"; narrow SMOKE_ROUTES=' asset-detail , settings '
+check "narrow: marker order, no duplicates" narrowed asset-detail,assets-grid,settings
+
+setup none; echo '<!-- visual-expect: none -->' > "$STATE/pr_body"; narrow
+check "narrow: none renders the smoke set" narrowed assets,asset-detail
+
+setup none-nosmoke; echo '<!-- visual-expect: none -->' > "$STATE/pr_body"; narrow SMOKE_ROUTES=
+check "narrow: none without a smoke set renders everything" everything "the visual-expect of the PR expects no change"
+
+setup path; narrow SMOKE_ROUTES=/assets/
+check "narrow: a smoke path" narrowed assets-grid,/assets/
+check "narrow: a path counts the scenes below it" grep -qF "Narrowed to 3 scene(s)" "$STATE/stdout"
+
+setup badsmoke; narrow SMOKE_ROUTES='assets,landing,"; rm -rf x'
+check "narrow: a smoke entry matching no check scene is dropped" narrowed assets-grid,assets
+check "narrow: with a warning" grep -qF "::warning::smoke-routes entry 'landing'" "$STATE/stdout"
+
+setup nomarker; echo 'No marker here.' > "$STATE/issue-123"; narrow
+check "narrow: no marker" everything "no visual-expect marker"
+
+setup empty; echo '<!-- visual-expect: -->' > "$STATE/pr_body"; narrow
+check "narrow: an empty marker" everything "the visual-expect of the PR names no scene"
+
+for name in typo landing loop-only '/assets' 'a$(id)'; do
+  setup unknown; echo "<!-- visual-expect: assets, $name -->" > "$STATE/pr_body"; narrow
+  check "narrow: '$name' is not a check scene" everything '`'
+done
+check "narrow: an unsafe word is printed harmless" bash -c "! grep -qF '\$(' '$STATE/stdout'"
+
+setup unreadable; rm "$STATE/issue-123"; narrow
+check "narrow: an unreadable issue" everything "could not read #123"
+setup denied; touch "$STATE/closes-denied"; narrow
+check "narrow: unreadable closing issues" everything "could not read the issues this PR closes"
+
+setup fork; narrow FORK=true
+check "narrow: a fork" everything "the pull request comes from a fork"
+setup nofork; narrow BASE_SHA=
+check "narrow: no fork point" everything "the fork point is unknown"
+setup badfork; narrow BASE_SHA=0123456789012345678901234567890123456789
+check "narrow: a diff that fails" everything "the harness could not be compared"
+
+for path in visual/hooks.mjs visual/host-hooks.sh visual/Dockerfile package-lock.json scripts/demo/seed.sh; do
+  setup harness; put "$path" changed; narrow
+  check "narrow: the PR changes $path" everything "the pull request changes the render harness"
+done
+setup scenes; put visual/scenes.json "$SCENES "; narrow
+check "narrow: the PR changes visual/scenes.json" everything "the pull request changes the render harness"
+
+# narrow-prs off, or an explicit `routes`: the step is skipped (conditions above), so its output is empty.
+setup off
+: > "$STATE/out"
+(cd "$N" && env PATH="$TMP/bin:$PATH" DRIFT=0 PARENT= BASE_REF=main TARGET=visual-check ROUTES=settings HEALTH_GATE=0 \
+  REPORT_PATH=visual/.out/check/report RUNNER_TEMP="$STATE" GITHUB_OUTPUT="$STATE/out" GITHUB_STEP_SUMMARY="$STATE/summary" \
+  bash --noprofile --norc -eo pipefail "$TMP/check.sh" > "$STATE/stdout" 2>&1)
+check "narrow off: an explicit routes input reaches make as before" made "BASE=origin/main ROUTES=settings CACHE_HEAD="
 
 echo "visual-check-drift-miss: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
