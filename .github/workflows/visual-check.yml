@@ -127,6 +127,7 @@ jobs:
       drift-judged: ${{ steps.drift.outputs.judged }}
       drift-scenes: ${{ steps.drift.outputs.scenes }}
       drift-unchecked: ${{ steps.check.outputs.drift-unchecked }}
+      drift-head-only: ${{ steps.check.outputs.head-only }}
     env:
       # A push to the default branch is checked against its parent (drift-check), so it renders its own commit.
       DRIFT: ${{ github.event_name == 'push' && inputs.drift-check && inputs.base-cache && '1' || '0' }}
@@ -256,6 +257,7 @@ jobs:
           if [ -n "$ROUTES" ]; then args+=("ROUTES=$ROUTES"); fi
           if [ "$HEALTH_GATE" = 1 ]; then args+=("HEALTH_GATE=1"); fi
           rc=0
+          filed=0
           rm -f "$(dirname "$REPORT_PATH")/cached-head"
           make "$TARGET" "${args[@]}" || rc=$?
           # Only an entry visual-kit really filed is saved under this commit's key (its `cached-head` marker, CONTRACT.md):
@@ -263,6 +265,7 @@ jobs:
           # and never saves it.
           if [ "$(cat "$(dirname "$REPORT_PATH")/cached-head" 2>/dev/null)" = "$(git rev-parse HEAD)" ]; then
             echo "head-cached=true" >> "$GITHUB_OUTPUT"
+            filed=1
           elif [ "$DRIFT" = 1 ]; then
             echo "::notice::visual-kit did not file this commit's render (CACHE_HEAD needs visual-kit 0.6.0+; see the log for why): the next run renders it again."
           fi
@@ -275,9 +278,15 @@ jobs:
             rc=0
           fi
           # Only a run that rendered is "not checked"; a broken one stays without a verdict, which the drift job fails.
+          # So does one that filed nothing: the next push would miss too, and drift would never be checked again.
           if [ "$rc" -eq 0 ] && [ "$DRIFT" = 1 ] && [ "$PARENT_MISSED" = 1 ]; then
-            echo "drift-unchecked=true" >> "$GITHUB_OUTPUT"
             note="Drift not checked: the parent's render was not cached. This run rendered \`$(git rev-parse --short=7 HEAD)\` alone, so its report compares the commit with itself."
+            if [ "$filed" = 1 ]; then
+              echo "drift-unchecked=true" >> "$GITHUB_OUTPUT"
+            else
+              note="$note It did not file its own render either, so the next push cannot compare with it: see the log for why, or set \`drift-on-miss\`."
+              echo "::error::The parent's render was not cached and this commit's was not filed: drift stays unchecked until a render is filed (see the log), or set drift-on-miss: true."
+            fi
             echo "$note" >> "$GITHUB_STEP_SUMMARY"
             if [ -f "$REPORT_PATH/summary.md" ]; then
               printf '> **%s**\n\n' "$note" | cat - "$REPORT_PATH/summary.md" > "$RUNNER_TEMP/summary.md"
@@ -381,7 +390,7 @@ jobs:
           fi
           # Otherwise green only for a verdict: a commit nobody could judge (no report, a broken demo) went in unexamined.
           if [ "$JUDGED" != true ]; then
-            echo "::error::No drift verdict for this commit (no report, an unreadable one, or a failed drift step; the visual-check job's summary says which). It went in unexamined."
+            echo "::error::No drift verdict for this commit (no report, an unreadable one, a failed drift step, or a parent cache miss on a run that filed no render of its own; the visual-check job's summary says which). It went in unexamined."
             exit 1
           fi
           if [ "$DRIFT" = true ]; then
@@ -411,7 +420,7 @@ jobs:
 
       - name: Health verdict
         env:
-          UNCHECKED: ${{ needs.visual-check.outputs.drift-unchecked }}
+          HEAD_ONLY: ${{ needs.visual-check.outputs.drift-head-only }}
         run: |
           set -euo pipefail
           summary=report/summary.json
@@ -425,7 +434,7 @@ jobs:
           fi
           {
             echo "## Visual health"
-            if [ "$UNCHECKED" = true ]; then echo "Not compared: the parent's render was not cached, so no finding can count as new."; fi
+            if [ "$HEAD_ONLY" = true ]; then echo "Not compared: the parent's render was not cached, so no finding can count as new."; fi
             if jq -e '.health.ok' "$summary" >/dev/null; then
               echo "No new console errors or serious/critical axe nodes."
             else
