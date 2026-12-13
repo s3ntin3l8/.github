@@ -254,8 +254,12 @@ check "narrow: logs the decision" grep -qF "Narrowed to 3 scene(s) from the visu
 check "narrow: and in the job summary" grep -q "Narrowed to 3" "$STATE/summary"
 check "narrow: hands the reason to the comment" out "reason=the visual-expect of #123 + smoke"
 
-setup body; echo '<!-- visual-expect: settings --> then <!-- visual-expect: assets -->' > "$STATE/pr_body"; narrow
-check "narrow: the PR body beats the issue, and only its first marker counts" narrowed settings,assets,asset-detail
+setup body; printf '<!-- visual-expect: settings -->\nthen\n<!-- visual-expect: assets-grid -->\n' > "$STATE/pr_body"; narrow SMOKE_ROUTES=
+check "narrow: the PR body beats the issue, and only its first marker line counts" narrowed settings
+
+# `marker` is the report's (grep -m1): every marker on the first matching line, so routes and comment read the same.
+setup oneline; echo '<!-- visual-expect: settings --> then <!-- visual-expect: assets-grid -->' > "$STATE/pr_body"; narrow SMOKE_ROUTES=
+check "narrow: two markers on one line, as the report reads them" narrowed settings,assets-grid
 
 setup event-body; rm "$STATE/pr_body"; narrow PR_BODY='<!-- visual-expect: settings -->' SMOKE_ROUTES=
 check "narrow: the event's body when the live one cannot be read" narrowed settings
