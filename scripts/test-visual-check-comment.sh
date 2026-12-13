@@ -450,5 +450,27 @@ fresh report-cut-after-closed-block
 run MODE=report
 check "cut after a closed block: nothing added" bash -c "[ \$(grep -c '^\`\`\`' \"$STATE\"/comments/*.github-actions*) = 2 ]"
 
+# A narrowed check says so, lists what it rendered and what covers the rest.
+NARROW_JSON='{"entries": [{"file": "assets.d.light.png", "scene": "assets", "result": "changed"}, {"file": "home.d.light.png", "scene": "home", "result": "same"}]}'
+fresh narrowed
+echo "$NARROW_JSON" > "$STATE/report/summary.json"
+echo '<!-- visual-expect: assets, settings -->' > "$STATE/pr_body"
+run MODE=report NARROWED='the visual-expect of #123 + smoke' DRIFT_COVERS=true
+check "narrowed: says so, with the scenes rendered" has '> **Narrowed check:** 2 scene(s) rendered, from the visual-expect of #123 + smoke: `assets`, `home`.'
+check "narrowed: drift covers the rest" has "The drift check on the default branch covers the rest after the merge, when it can judge that push"
+check "narrowed: an expected scene left out is not called a typo alone" has '**Expected, but not rendered:** `settings`. Not part of this narrowed check'
+check "narrowed: still the sticky comment" bash -c "head -n1 '$STATE'/comments/* | grep -qx '<!-- visual-kit:check -->'"
+
+fresh narrowed-nodrift
+rm "$STATE/report/summary.json"
+run MODE=report NARROWED='the visual-expect of the PR' DRIFT_COVERS=false
+check "narrowed, no report: still says so" has "> **Narrowed check:** only the scenes from the visual-expect of the PR."
+check "narrowed, no drift-check: never claims cover" has "are not checked at all"
+
+fresh full
+echo "$NARROW_JSON" > "$STATE/report/summary.json"
+run MODE=report NARROWED= DRIFT_COVERS=true
+check "full check: says nothing of narrowing" bash -c "! grep -qi narrowed '$STATE'/comments/*"
+
 echo "visual-check-comment: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

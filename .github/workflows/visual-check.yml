@@ -21,6 +21,22 @@ on:
         required: false
         type: string
         default: ''
+      narrow-prs:
+        description: >-
+          Render only part of the scenes on a pull request: the ones its `<!-- visual-expect: ... -->` names (PR body,
+          else the issues it closes) plus `smoke-routes`. Every scene is rendered when there is no marker, when a name in
+          it is not a check scene of visual/scenes.json, when the PR changes the render harness, or for a fork's PR.
+          Ignored when `routes` is set; pushes always render everything. Use it with `drift-check`, which catches after
+          the merge what a narrowed check left out. visual-kit 0.8.0 or newer reuses a cached full base render.
+        required: false
+        type: boolean
+        default: false
+      smoke-routes:
+        description: >-
+          `narrow-prs` only: comma-separated scene names or paths that every narrowed check renders (the busiest pages).
+        required: false
+        type: string
+        default: ''
       report-path:
         description: >-
           Folder the target writes the report to (index.html, summary.md), relative to the repo root. Keep it
@@ -165,6 +181,18 @@ jobs:
         if: ${{ github.event_name == 'pull_request' }}
         run: echo "sha=$(git merge-base HEAD "origin/$BASE_REF" || true)" >> "$GITHUB_OUTPUT"
 
+      - name: Pick the scenes to render
+        # Output `routes` empty (a failed step included): every scene. The marker is read by the same code as the
+        # report's (comment.sh), so what is rendered and what is compared against come from one place.
+        id: narrow
+        if: ${{ inputs.narrow-prs && inputs.routes == '' && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: s3ntin3l8/.github/.github/actions/visual-check-comment@main
+        with:
+          mode: routes
+          base-sha: ${{ steps.fork.outputs.sha }}
+          smoke-routes: ${{ inputs.smoke-routes }}
+
       - name: Cache key for the base render
         id: base-key
         if: ${{ inputs.base-cache }}
@@ -207,7 +235,7 @@ jobs:
 
       - name: Restore the base render
         # For drift-check: when a miss should render both sides, so that drift is judged.
-        if: ${{ inputs.base-cache && (env.DRIFT != '1' || inputs.drift-on-miss || steps.base-key.outputs.harness-changed == 'true') }}
+        if: ${{ inputs.base-cache && steps.narrow.outputs.routes == '' && (env.DRIFT != '1' || inputs.drift-on-miss || steps.base-key.outputs.harness-changed == 'true') }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # visual-kit's own cache root (`$XDG_CACHE_HOME/visual-kit`, set for the check step below).
@@ -220,6 +248,15 @@ jobs:
         # save that under the parent's key, an exact hit without the parent's render for every later run.
         id: parent
         if: ${{ env.DRIFT == '1' && !inputs.drift-on-miss && steps.base-key.outputs.harness-changed != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/visual-kit-cache
+          key: ${{ steps.base-key.outputs.key }}
+
+      - name: Restore the base render for a narrowed check
+        # Restore only: on a miss this run renders its routes alone, and saving that under the full render's key would
+        # hide the default branch's full render from this pull request's later runs.
+        if: ${{ inputs.base-cache && steps.narrow.outputs.routes != '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/visual-kit-cache
@@ -249,6 +286,7 @@ jobs:
         id: check
         env:
           XDG_CACHE_HOME: ${{ runner.temp }}/visual-kit-cache
+          ROUTES: ${{ steps.narrow.outputs.routes || inputs.routes }}
           PARENT: ${{ steps.base-key.outputs.base }}
           PARENT_MISSED: ${{ steps.parent.outcome == 'success' && steps.parent.outputs.cache-hit != 'true' && '1' || '0' }}
         run: |
@@ -340,6 +378,8 @@ jobs:
           mode: report
           report-path: ${{ inputs.report-path }}
           base-sha: ${{ steps.fork.outputs.sha }}
+          narrowed: ${{ steps.narrow.outputs.reason }}
+          drift-covers: ${{ inputs.drift-check && inputs.base-cache }}
 
   # pages: its own job, so the write tokens it needs never meet the PR's code (it only copies the report's static
   # files; publish.sh refuses anything else).

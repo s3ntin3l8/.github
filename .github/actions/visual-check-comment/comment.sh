@@ -17,12 +17,22 @@
 #                Comments on the merged PR, writes the job summary and sets the `drift` output; a commit that
 #                changes the renderer (DOCKERFILE) is reported, not judged.
 #
+#   MODE=routes  before rendering a narrowed check: which scenes to render (output `routes`, empty = all); routes.sh.
+#
 # Environment (from the workflow, never interpolated into a script):
 #   MODE, REPO, PR, GH_TOKEN, RUN_URL, HEAD_SHA, REPORT_PATH, PR_BODY, BASE_SHA
+#   report of a narrowed check: NARROWED (why it was narrowed), DRIFT_COVERS (`true` when the caller runs drift-check)
+#   routes: BASE_SHA, SMOKE_ROUTES, FORK
 #   drift: COMMIT_SHA, PARENT_SHA, DOCKERFILE (PR and PR_BODY are looked up from the commit)
 #   gallery: PAGES_URL (the published report, ending in /), RUN_ID (keeps GitHub's image proxy from showing old images)
 #   tests: NOW (fixed timestamp)
 set -uo pipefail
+
+# The visual-expect reader, shared by the report, the drift check and the routes of a narrowed check.
+# shellcheck source=expect.sh
+. "$(dirname "$0")/expect.sh"
+# shellcheck source=routes.sh
+. "$(dirname "$0")/routes.sh"
 
 MARK='<!-- visual-kit:check -->'
 RUNNING='<!-- visual-kit:running -->'
@@ -80,32 +90,6 @@ LABEL='((.element.label // "") | tostring | gsub("[^A-Za-z0-9 ._:#()\"'"'"'/,+=-
 # (a backtick becomes a quote, so no line can close the block).
 TEXT='([(.text.lines // [])[] | tostring | gsub("`"; "'"'"'") | gsub("[\r\n]"; " ") | .[0:120]] | .[0:12])'
 
-# The first `<!-- visual-expect: ... -->` in a text, empty when there is none.
-marker() { printf '%s\n' "$1" | tr -d '\r' | grep -o -m1 -E '<!--[[:space:]]*visual-expect:[^>]*-->'; }
-
-# Where the expectations come from: the PR body, else the issues the PR closes (the spec an agent worked from:
-# a Task Master worker cannot edit the PR body). Prints "source<TAB>marker", nothing when no one stated any.
-# A read that failed (a private repository whose token lacks `issues: read`) is reported in the comment through
-# UNREAD, so a missing comparison is never silent.
-UNREAD=""
-expected_marker() {
-  local line issue body issues
-  if line=$(marker "${PR_BODY:-}"); then printf 'the PR\t%s\n' "$line"; return 0; fi
-  if ! issues=$(gh pr view "$PR" --repo "$REPO" --json closingIssuesReferences --jq '.closingIssuesReferences[].number' 2>/dev/null); then
-    UNREAD="the issues this PR closes"
-    return 0
-  fi
-  for issue in $issues; do
-    [[ "$issue" =~ ^[0-9]+$ ]] || continue
-    if ! body=$(gh issue view "$issue" --repo "$REPO" --json body --jq .body 2>/dev/null); then
-      UNREAD="${UNREAD:+$UNREAD, }#$issue"
-      continue
-    fi
-    if line=$(marker "$body"); then printf '#%s\t%s\n' "$issue" "$line"; return 0; fi
-  done
-  return 0
-}
-
 # shellcheck disable=SC2016 # literal backticks
 unread_line() { printf '_Visual expectations: could not read %s (a private repository needs `issues: read` for this job)._\n' "$UNREAD"; }
 
@@ -141,10 +125,33 @@ expectations() {
   [ -z "$unexpected" ] || printf -- '- ⚠️ **Changed, not expected:** %s. Say why in the PR, or fix it.\n' "$unexpected"
   [ -z "$unchanged" ] || printf -- '- ⚠️ **Expected, but unchanged:** %s. The change does not show there.\n' "$unchanged"
   # shellcheck disable=SC2016 # literal backticks
-  [ -z "$missing" ] || printf -- '- ⚠️ **Expected, but not rendered:** %s. No such scene in this check (a typo, or it needs a scene in `visual/scenes.json`).\n' "$missing"
+  local why='No such scene in this check (a typo, or it needs a scene in `visual/scenes.json`).'
+  # shellcheck disable=SC2016 # literal backticks
+  if [ -n "${NARROWED:-}" ]; then why='Not part of this narrowed check: a `visual-expect` edited after it started (push again), or a typo.'; fi
+  [ -z "$missing" ] || printf -- '- ⚠️ **Expected, but not rendered:** %s. %s\n' "$missing" "$why"
   if [ -z "$expected$unexpected$unchanged$missing" ]; then printf -- '- ✅ Nothing changed, as expected.\n'; fi
   # An unreadable issue next to a readable one: the comparison above may be against the wrong spec.
   if [ -n "$UNREAD" ]; then printf '\n'; unread_line; fi
+}
+
+# What a narrowed check says first: that it left scenes out, which ones it rendered, and what covers the rest.
+narrowed_line() {
+  local json=$1 scenes="" n=0 rest
+  # Names from the report, which the PR's code wrote: only plain ones reach the comment.
+  if [ -f "$json" ]; then
+    scenes=$(jq -r "[.entries[] | $SCENE] | unique | .[]" "$json" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+$') || scenes=""
+  fi
+  # shellcheck disable=SC2016 # literal backticks
+  rest='The other scenes are not checked at all: the caller does not run `drift-check`.'
+  # shellcheck disable=SC2016 # literal backticks
+  if [ "${DRIFT_COVERS:-}" = true ]; then rest='The drift check on the default branch covers the rest after the merge, when it can judge that push (see its `drift` job).'; fi
+  if [ -n "$scenes" ]; then
+    n=$(printf '%s\n' "$scenes" | wc -l | tr -d ' ')
+    # shellcheck disable=SC2016 # literal backticks
+    printf '> **Narrowed check:** %s scene(s) rendered, from %s: %s. %s' "$n" "$NARROWED" "$(printf '%s\n' "$scenes" | sed 's/.*/`&`/' | paste -sd, - | sed 's/,/, /g')" "$rest"
+  else
+    printf '> **Narrowed check:** only the scenes from %s. %s' "$NARROWED" "$rest"
+  fi
 }
 
 report() {
@@ -172,10 +179,9 @@ report() {
   else
     body="## Visual check"$'\n\n'"The check produced no report; see the run log."
   fi
+  if [ -n "${NARROWED:-}" ]; then body="$(narrowed_line "$json")"$'\n\n'"$body"; fi
   if [ -f "$json" ]; then
-    # The body as it is now, not as it was at the push: the author often writes the PR section while the check runs.
-    local live
-    if live=$(gh pr view "$PR" --repo "$REPO" --json body --jq .body 2>/dev/null); then PR_BODY=$live; fi
+    live_body
     # Before the table's details: what the author has to look at first.
     expect=$(expectations "$json" 2>/dev/null) || expect=""
     [ -z "$expect" ] || body="$body"$'\n\n'"$expect"
@@ -260,6 +266,7 @@ drift() {
       return 0
     fi
     # What the PR declared (its body, else the issues it closes).
+    # shellcheck disable=SC2034 # read by expected_marker (expect.sh)
     PR_BODY=$(gh pr view "$PR" --repo "$REPO" --json body --jq .body 2>/dev/null) || PR_BODY=""
     found=$(expected_marker)
     if [ -n "$found" ]; then
@@ -349,5 +356,6 @@ case "${MODE:-}" in
   report) report ;;
   drift) drift ;;
   gallery) gallery ;;
+  routes) routes ;;
   *) say "unknown MODE '${MODE:-}'"; exit 1 ;;
 esac

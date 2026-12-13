@@ -1,18 +1,31 @@
 name: Visual check comment
 description: >
   The sticky pull request comment of visual-check.yml: a "rendering" line when the check starts (the previous
-  report stays below it), then the report and the PR's visual expectations.
+  report stays below it), then the report and the PR's visual expectations. It also reads those expectations to pick
+  the scenes of a narrowed check.
 
 inputs:
   mode:
-    description: "`start` (before rendering) or `report` (after)."
+    description: "`start` or `routes` (before rendering), `report` or `gallery` (after), `drift` (on the default branch)."
     required: true
   report-path:
     description: "report: the folder holding summary.md and summary.json."
     required: false
     default: ''
   base-sha:
-    description: "report: the fork point the pull request was compared against; the comment names it."
+    description: "report: the fork point the pull request was compared against; the comment names it. routes: the point the harness is compared with."
+    required: false
+    default: ''
+  smoke-routes:
+    description: "routes: scene names or paths every narrowed check renders."
+    required: false
+    default: ''
+  narrowed:
+    description: "report: why the check was narrowed (the `reason` output of `routes`); empty for a full check."
+    required: false
+    default: ''
+  drift-covers:
+    description: "report: `true` when the caller runs drift-check, which covers what a narrowed check left out."
     required: false
     default: ''
   parent-sha:
@@ -29,6 +42,12 @@ inputs:
     default: 'visual/Dockerfile'
 
 outputs:
+  routes:
+    description: "routes: the `ROUTES` of the check, empty to render every scene."
+    value: ${{ steps.comment.outputs.routes }}
+  reason:
+    description: "routes: where a narrowed `routes` came from."
+    value: ${{ steps.comment.outputs.reason }}
   drift:
     description: "drift: `true` when a scene changed that the merged PR neither showed nor declared."
     value: ${{ steps.comment.outputs.drift }}
@@ -55,6 +74,10 @@ runs:
         COMMIT_SHA: ${{ github.sha }}
         PARENT_SHA: ${{ inputs.parent-sha }}
         BASE_SHA: ${{ inputs.base-sha }}
+        SMOKE_ROUTES: ${{ inputs.smoke-routes }}
+        NARROWED: ${{ inputs.narrowed }}
+        DRIFT_COVERS: ${{ inputs.drift-covers }}
+        FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
         DOCKERFILE: ${{ inputs.dockerfile }}
         PAGES_URL: ${{ inputs.pages-url }}
         RUN_ID: ${{ github.run_id }}
