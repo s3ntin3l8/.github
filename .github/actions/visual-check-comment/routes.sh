@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # comment.sh's MODE=routes: which scenes a pull request's check has to render (visual-check.yml's `narrow-prs`).
-# The answer is the output `routes`: the scenes of the PR's visual-expect plus SMOKE_ROUTES, or empty, which renders
-# every scene. Empty is the answer to every doubt, since a scene left out is only checked after the merge.
+# The answer is the output `routes`: the scenes of the PR's visual-expect plus SMOKE_ROUTES (and the serial scenes
+# before any serial one among them), or empty, which renders every scene. Empty is the answer to every doubt, since a
+# scene left out is only checked after the merge.
 # Sourced by comment.sh, after expect.sh. Runs in the checkout of the PR's head.
 
 # The same matching as visual-kit's `--routes`: a scene name, or a path that matches itself and everything below it.
@@ -24,6 +25,7 @@ plain() { printf '%s' "$1" | tr -cd 'A-Za-z0-9._/-' | cut -c1-80; }
 
 routes() {
   local config=visual/scenes.json extra scenes found tmp source line word rc entry names routes="" selected="" smoke=0 n
+  local checked serial name pending="" earlier=""
   out() { if [ -n "${GITHUB_OUTPUT:-}" ]; then printf '%s\n' "$1" >> "$GITHUB_OUTPUT"; fi; }
   note() { say "$1"; printf '%s\n' "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
   all() { note "Rendering all scenes: $1."; }
@@ -42,8 +44,9 @@ routes() {
   [ "$rc" -ne 1 ] || { all "the pull request changes the render harness"; return 0; }
   [ "$rc" -eq 0 ] || { all "the harness could not be compared with the fork point"; return 0; }
   # The scenes a check renders (visual-kit: the `check` tag, on by default; a loop-only scene has no shot).
-  scenes=$(jq -r '.scenes[] | select(((.tags // ["check", "audit"]) | index("check")) != null and .stills != false) | "\(.name)\t\(.path)"' "$config") ||
-    { all "$config is unreadable"; return 0; }
+  checked='.scenes[] | select(((.tags // ["check", "audit"]) | index("check")) != null and .stills != false)'
+  scenes=$(jq -r "$checked"' | "\(.name)\t\(.path)"' "$config") || { all "$config is unreadable"; return 0; }
+  serial=$(jq -r "$checked"' | select(.serial == true) | .name' "$config") || { all "$config is unreadable"; return 0; }
 
   live_body
   tmp=$(mktemp) || { all "no temporary file"; return 0; }
@@ -80,10 +83,35 @@ routes() {
   done < <(printf '%s\n' "${SMOKE_ROUTES:-}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
 
   [ -n "$routes" ] || { all "the visual-expect of $source expects no change and smoke-routes selects nothing"; return 0; }
+  # visual-kit renders `serial` scenes last, one at a time, in scene order, against the same demo. A selected one may
+  # read what an earlier one wrote, as it did in the full base render, so every serial scene before it runs too.
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if grep -qxF -- "$name" <<< "$selected"; then
+      earlier="$earlier$pending"
+      pending=""
+    else
+      pending="$pending$name"$'\n'
+    fi
+  done <<< "$serial"
+  local added=()
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    # From scenes.json, unlike the marker's words: a comma would split it in ROUTES.
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { all "the earlier serial scene \`$(plain "$name")\` cannot be named in ROUTES"; return 0; }
+    add "$name"
+    selected="$selected$name"$'\n'
+    added+=("$name")
+  done <<< "$earlier"
+
   n=$(printf '%s' "$selected" | sed '/^$/d' | sort -u | wc -l | tr -d ' ')
-  local reason="the visual-expect of $source"
+  local reason="the visual-expect of $source" also=""
   [ "$smoke" = 0 ] || reason="$reason + smoke"
-  note "Narrowed to $n scene(s) from $reason: ROUTES=$routes"
+  if [ "${#added[@]}" -gt 0 ]; then
+    also=" + ${#added[@]} earlier serial scene(s) ($(printf '%s\n' "${added[@]}" | paste -sd, - | sed 's/,/, /g'))"
+  fi
+  note "Narrowed to $n scene(s) from $reason$also: ROUTES=$routes"
+  [ -z "$also" ] || reason="$reason + earlier serial scenes"
   out "routes=$routes"
   out "reason=$reason"
 }

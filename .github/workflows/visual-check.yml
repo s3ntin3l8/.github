@@ -24,10 +24,11 @@ on:
       narrow-prs:
         description: >-
           Render only part of the scenes on a pull request: the ones its `<!-- visual-expect: ... -->` names (PR body,
-          else the issues it closes) plus `smoke-routes`. Every scene is rendered when there is no marker, when a name in
-          it is not a check scene of visual/scenes.json, when the PR changes the render harness, or for a fork's PR.
-          Ignored when `routes` is set; pushes always render everything. Use it with `drift-check`, which catches after
-          the merge what a narrowed check left out. visual-kit 0.8.0 or newer reuses a cached full base render.
+          else the issues it closes) plus `smoke-routes`, plus every `serial` scene before a `serial` one among them.
+          Every scene is rendered when there is no marker, when a name in it is not a check scene of visual/scenes.json,
+          when the PR changes the render harness, or for a fork's PR. Ignored when `routes` is set; pushes always render
+          everything. Use it with `drift-check`, which catches after the merge what a narrowed check left out. visual-kit
+          0.8.0 or newer reuses a cached full base render.
         required: false
         type: boolean
         default: false

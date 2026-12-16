@@ -312,6 +312,56 @@ done
 setup scenes; put visual/scenes.json "$SCENES "; narrow
 check "narrow: the PR changes visual/scenes.json" everything "the pull request changes the render harness"
 
+# A selected serial scene brings the serial check scenes before it. On a fork point of its own, so that the new
+# scenes.json is not the pull request's harness change.
+SERIAL='{"scenes":[
+  {"name":"first","path":"/cases/1","serial":true},
+  {"name":"plain","path":"/plain"},
+  {"name":"audit-only","path":"/a","serial":true,"tags":["audit"]},
+  {"name":"loop-only","path":"/l","serial":true,"stills":false},
+  {"name":"second","path":"/cases/2","serial":true},
+  {"name":"third","path":"/cases/3","serial":true},
+  {"name":"later","path":"/cases/4","serial":true},
+  {"name":"last-plain","path":"/z","serial":false}]}'
+n reset -q --hard "$APP"
+put visual/scenes.json "$SERIAL"
+FORK_POINT=$(n rev-parse HEAD)
+put app.js three
+APP=$(n rev-parse HEAD)
+# expect <name> <marker> [VAR=value…]
+expect() { setup "serial-$1"; echo "<!-- visual-expect: $2 -->" > "$STATE/pr_body"; shift 2; narrow SMOKE_ROUTES= "$@"; }
+
+expect named third
+check "serial: the earlier serial check scenes render too, not the later one" narrowed third,first,second
+check "serial: the log names them" grep -qF "Narrowed to 3 scene(s) from the visual-expect of the PR + 2 earlier serial scene(s) (first, second): ROUTES=third,first,second" "$STATE/stdout"
+check "serial: and the job summary" grep -qF "2 earlier serial scene(s) (first, second)" "$STATE/summary"
+check "serial: the comment is told" out "reason=the visual-expect of the PR + earlier serial scenes"
+
+expect none plain,last-plain
+check "serial: non-serial scenes are unchanged" narrowed plain,last-plain
+check "serial: same log line" grep -qx "visual-check-comment: Narrowed to 2 scene(s) from the visual-expect of the PR: ROUTES=plain,last-plain" "$STATE/stdout"
+check "serial: same reason" out "reason=the visual-expect of the PR"
+
+expect first first
+check "serial: the first serial scene brings none" narrowed first
+
+expect two later,second
+check "serial: up to the last selected one" narrowed later,second,first,third
+
+expect smoke third SMOKE_ROUTES=first
+check "serial: a predecessor in the smoke set is not added twice" narrowed third,first,second
+check "serial: nor counted twice" grep -qF "Narrowed to 3 scene(s) from the visual-expect of the PR + smoke + 1 earlier serial scene(s) (second)" "$STATE/stdout"
+
+expect smoke-path none SMOKE_ROUTES=/cases/3
+check "serial: a scene selected by a smoke path brings them too" narrowed /cases/3,first,second
+
+n reset -q --hard "$APP"
+put visual/scenes.json '{"scenes":[{"name":"a,b","path":"/a","serial":true},{"name":"c","path":"/c","serial":true}]}'
+FORK_POINT=$(n rev-parse HEAD)
+APP=$FORK_POINT
+expect unsafe c
+check "serial: an earlier scene that ROUTES cannot name" everything 'the earlier serial scene `ab` cannot be named in ROUTES'
+
 # narrow-prs off, or an explicit `routes`: the step is skipped (conditions above), so its output is empty.
 setup off
 : > "$STATE/out"
