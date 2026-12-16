@@ -83,7 +83,7 @@ routes() {
   done < <(printf '%s\n' "${SMOKE_ROUTES:-}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
 
   [ -n "$routes" ] || { all "the visual-expect of $source expects no change and smoke-routes selects nothing"; return 0; }
-  # visual-kit renders `serial` scenes last, one at a time, in scene order, against the same demo. A selected one may
+  # visual-kit renders `serial` scenes one at a time, in scene order, against the same demo. A selected one may
   # read what an earlier one wrote, as it did in the full base render, so every serial scene before it runs too.
   while IFS= read -r name; do
     [ -n "$name" ] || continue
@@ -98,7 +98,7 @@ routes() {
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     # From scenes.json, unlike the marker's words: a comma would split it in ROUTES.
-    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { all "the earlier serial scene \`$(plain "$name")\` cannot be named in ROUTES"; return 0; }
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { all "the earlier serial scene \`$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-80)\` cannot be named in ROUTES"; return 0; }
     add "$name"
     selected="$selected$name"$'\n'
     added+=("$name")

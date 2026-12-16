@@ -360,7 +360,7 @@ put visual/scenes.json '{"scenes":[{"name":"a,b","path":"/a","serial":true},{"na
 FORK_POINT=$(n rev-parse HEAD)
 APP=$FORK_POINT
 expect unsafe c
-check "serial: an earlier scene that ROUTES cannot name" everything 'the earlier serial scene `ab` cannot be named in ROUTES'
+check "serial: an earlier scene that ROUTES cannot name" everything 'the earlier serial scene `a?b` cannot be named in ROUTES'
 
 # narrow-prs off, or an explicit `routes`: the step is skipped (conditions above), so its output is empty.
 setup off
