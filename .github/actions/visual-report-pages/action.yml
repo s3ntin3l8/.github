@@ -1,7 +1,10 @@
 name: Visual report pages
 description: >
-  Publishes a visual-kit report folder to the repository's GitHub Pages site, under `pr-<n>/` or `main/`, by rewriting
-  the `visual-reports` branch (one commit, no history) that Pages serves. Reports of pull requests closed more than `keep-closed-days` ago are dropped.
+  Publishes a visual-kit report folder to the repository's GitHub Pages site, under `pr-<n>/` or `main/`. The site's state
+  is one parentless commit under `refs/visual-reports/site` (not a branch, so a clone never downloads it); the action
+  deploys it with upload-pages-artifact and deploy-pages (Pages source "GitHub Actions"). Needs the job to grant
+  `contents: write`, `pages: write` and `id-token: write`. Reports of pull requests closed more than `keep-closed-days`
+  ago are dropped.
 
 inputs:
   report-path:
@@ -14,8 +17,12 @@ inputs:
     description: "How many days a closed pull request's report stays published, so its comment's links and images keep working after the merge."
     required: false
     default: '30'
+  state-ref:
+    description: "The ref that keeps the site's state. Must be outside refs/heads/ and refs/tags/, which a clone fetches."
+    required: false
+    default: 'refs/visual-reports/site'
   branch:
-    description: The branch Pages serves.
+    description: "The old branch Pages used to serve: while `state-ref` does not exist yet, the site is seeded from it (migration)."
     required: false
     default: 'visual-reports'
 
@@ -34,7 +41,18 @@ runs:
         REPORT: ${{ inputs.report-path }}
         SLOT: ${{ inputs.slot }}
         BRANCH: ${{ inputs.branch }}
+        STATE_REF: ${{ inputs.state-ref }}
         KEEP_CLOSED_DAYS: ${{ inputs.keep-closed-days }}
         REPO: ${{ github.repository }}
         GH_TOKEN: ${{ github.token }}
       run: bash "$GITHUB_ACTION_PATH/publish.sh"
+
+    - name: Upload the site
+      if: ${{ steps.publish.outputs.site-path != '' }}
+      uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+      with:
+        path: ${{ steps.publish.outputs.site-path }}
+
+    - name: Deploy it to Pages
+      if: ${{ steps.publish.outputs.site-path != '' }}
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

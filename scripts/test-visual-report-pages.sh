@@ -33,11 +33,12 @@ fresh() {
   printf '7\n' > "$STATE/open"; : > "$STATE/closed"
 }
 publish() {
-  env REPO=o/r GH_TOKEN=t BRANCH=visual-reports REMOTE="$STATE/remote.git" NO_PAGES_API=1 REPORT="$STATE/report" "$@" \
+  env REPO=o/r GH_TOKEN=t SITE_OUT="$STATE/site-out" REMOTE="$STATE/remote.git" NO_PAGES_API=1 REPORT="$STATE/report" "$@" \
     bash "$SCRIPT" > "$STATE/stdout" 2>&1
   echo $? > "$STATE/rc"
 }
-tree() { git --git-dir="$STATE/remote.git" ls-tree -r --name-only visual-reports 2>/dev/null; }
+export REF=refs/visual-reports/site
+tree() { git --git-dir="$STATE/remote.git" ls-tree -r --name-only $REF 2>/dev/null; }
 check() {
   local name=$1; shift
   if "$@"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); echo "FAIL: $name"; sed 's/^/    /' "$STATE/stdout"; fi
@@ -53,16 +54,16 @@ check "first publish: the report under its slot" has "pr-7/index.html"
 check "first publish: its images" has "pr-7/head/a.desktop.dark.png"
 check "first publish: no Jekyll" has ".nojekyll"
 check "first publish: an index" has "index.html"
-check "first publish: the index links the slot" bash -c "git --git-dir='$STATE/remote.git' show visual-reports:index.html | grep -q 'href=\"pr-7/\"'"
+check "first publish: the index links the slot" bash -c "git --git-dir='$STATE/remote.git' show $REF:index.html | grep -q 'href=\"pr-7/\"'"
 
 publish SLOT=main
 check "second slot: kept the first" has "pr-7/index.html"
 check "second slot: added" has "main/index.html"
-check "one commit, no history" bash -c "[ \"\$(git --git-dir='$STATE/remote.git' rev-list --count visual-reports)\" = 1 ]"
+check "one commit, no history" bash -c "[ \"\$(git --git-dir='$STATE/remote.git' rev-list --count $REF)\" = 1 ]"
 
 printf 'v2\n' > "$STATE/report/index.html"
 publish SLOT=pr-7
-check "republish: replaces the slot" bash -c "git --git-dir='$STATE/remote.git' show visual-reports:pr-7/index.html | grep -qx v2"
+check "republish: replaces the slot" bash -c "git --git-dir='$STATE/remote.git' show $REF:pr-7/index.html | grep -qx v2"
 
 fresh prune
 publish SLOT=pr-7
@@ -107,7 +108,7 @@ fresh bad-file
 printf 'x' > "$STATE/report/run.sh"
 publish SLOT=pr-7
 check "a non-static file: refused" rc 1
-check "a non-static file: nothing published" bash -c "! git --git-dir='$STATE/remote.git' rev-parse -q --verify visual-reports >/dev/null"
+check "a non-static file: nothing published" bash -c "! git --git-dir='$STATE/remote.git' rev-parse -q --verify $REF >/dev/null"
 
 fresh many-bad-files
 for i in $(seq 1 200); do printf 'x' > "$STATE/report/run-$i.sh"; done
@@ -133,14 +134,14 @@ printf 'png' > "$STATE/report/head/a.phone.light.png"
 printf 'png' > "$STATE/report/head/b-c.desktop.dark.png"
 mkdir -p "$STATE/report/base"; printf 'png' > "$STATE/report/base/zz.desktop.dark.png"
 publish SLOT=pr-7
-page() { git --git-dir="$STATE/remote.git" show visual-reports:pr-7/shots.html; }
+page() { git --git-dir="$STATE/remote.git" show $REF:pr-7/shots.html; }
 check "shots: a page per slot" has "pr-7/shots.html"
 check "shots: every head shot" bash -c "$(declare -f page); [ \$(page | grep -c '<figure>') = 3 ]"
 check "shots: grouped by scene" bash -c "$(declare -f page); page | grep -q '<h2 id=\"b-c\">b-c</h2>'"
 check "shots: one heading per scene" bash -c "$(declare -f page); [ \$(page | grep -c '<h2 id=\"a\">') = 1 ]"
 check "shots: head, not base" bash -c "$(declare -f page); ! page | grep -q zz.desktop"
 check "shots: the variant as caption" bash -c "$(declare -f page); page | grep -q '<figcaption>phone.light</figcaption>'"
-check "shots: linked from the index" bash -c "git --git-dir='$STATE/remote.git' show visual-reports:index.html | grep -q 'href=\"pr-7/shots.html\"'"
+check "shots: linked from the index" bash -c "git --git-dir='$STATE/remote.git' show $REF:index.html | grep -q 'href=\"pr-7/shots.html\"'"
 
 fresh shots-base-only
 rm -rf "$STATE/report/head"; mkdir -p "$STATE/report/base"; printf 'png' > "$STATE/report/base/old.desktop.dark.png"
@@ -150,12 +151,43 @@ check "shots: the base when there is no head" bash -c "$(declare -f page); page 
 fresh shots-backfill
 publish SLOT=pr-7
 # A slot published before shots.html existed: drop its page from the branch, as an old publish left it.
-old=$(mktemp -d); git clone -q -b visual-reports "$STATE/remote.git" "$old" 2>/dev/null
-rm "$old/pr-7/shots.html"; git -C "$old" -c user.name=t -c user.email=t@t commit -qam "old slot"; git -C "$old" push -q origin visual-reports
+old=$(mktemp -d); git init -q "$old"; git -C "$old" fetch -q "$STATE/remote.git" "$REF"; git -C "$old" checkout -q --detach FETCH_HEAD
+rm "$old/pr-7/shots.html"; git -C "$old" checkout -q --orphan old; git -C "$old" add -A; git -C "$old" -c user.name=t -c user.email=t@t commit -qm "old slot"
+git -C "$old" push -q --force "$STATE/remote.git" "HEAD:$REF"
 printf '7\n8\n' > "$STATE/open"
 publish SLOT=pr-8
 check "shots: an older slot gets its page on the next publish" has "pr-7/shots.html"
 check "shots: and the new slot its own" has "pr-8/shots.html"
+rm -rf "$old"
+
+fresh storage
+# A code branch next to the site, as in a real repository, so the clone below has something to fetch.
+code=$(mktemp -d); git init -q -b main "$code"; echo code > "$code/README"; git -C "$code" add -A
+git -C "$code" -c user.name=t -c user.email=t@t commit -qm code; git -C "$code" push -q "$STATE/remote.git" main
+publish SLOT=pr-7
+clone_has_no_reports() {
+  local c n; c=$(mktemp -d); git clone -q --no-local "file://$STATE/remote.git" "$c/c" 2>/dev/null
+  # --no-local: a local-path clone would copy the whole object directory, unlike a clone over the network.
+  # The clone holds the code commit's three objects (commit, tree, README) and nothing of the site.
+  n=$(git -C "$c/c" cat-file --batch-all-objects --batch-check | wc -l)
+  git -C "$c/c" rev-list --all --objects | grep -qE 'pr-7|index\.html' && n=-1
+  rm -rf "$c"; [ "$n" = 3 ]
+}
+check "storage: the site is not on any branch" bash -c "[ \"\$(git --git-dir='$STATE/remote.git' for-each-ref --format='%(refname)' refs/heads)\" = refs/heads/main ]"
+check "storage: a default clone has no report objects" clone_has_no_reports
+rm -rf "$code"
+check "storage: the site is handed to the Pages upload" bash -c "[ -f '$STATE/site-out/pr-7/index.html' ] && [ -f '$STATE/site-out/index.html' ] && [ ! -e '$STATE/site-out/.git' ]"
+check "storage: no state ref in a forbidden namespace" bash -c "! env REPO=o/r GH_TOKEN=t REMOTE='$STATE/remote.git' NO_PAGES_API=1 REPORT='$STATE/report' SLOT=pr-7 STATE_REF=refs/heads/x bash '$SCRIPT' >/dev/null 2>&1"
+
+fresh migrate
+old=$(mktemp -d); git init -q "$old"; mkdir "$old/pr-3"; echo old > "$old/pr-3/index.html"
+git -C "$old" add -A; git -C "$old" -c user.name=t -c user.email=t@t commit -qm legacy
+git -C "$old" push -q "$STATE/remote.git" HEAD:refs/heads/visual-reports
+printf '3\n7\n' > "$STATE/open"
+publish SLOT=pr-7
+check "migration: the old branch's slots carry over" has "pr-3/index.html"
+check "migration: the new slot is added" has "pr-7/index.html"
+check "migration: the old branch is left alone" bash -c "git --git-dir='$STATE/remote.git' rev-parse -q --verify refs/heads/visual-reports >/dev/null"
 rm -rf "$old"
 
 echo "visual-report-pages: $PASS passed, $FAIL failed"

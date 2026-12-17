@@ -103,10 +103,11 @@ on:
         default: false
       pages:
         description: >-
-          Publish each report to the repository's GitHub Pages site (`pr-<n>/`, `main/`), served from the
-          `visual-reports` branch, and put a link plus small base / head / diff images of the changed shots into the
-          sticky comment. Needs Pages enabled with that branch as its source, and the caller to grant `contents: write`
-          and `pages: write` (only the publish job uses them; the job that runs the PR's code keeps a read-only token).
+          Publish each report to the repository's GitHub Pages site (`pr-<n>/`, `main/`), deployed from a ref outside
+          `refs/heads/*` (`refs/visual-reports/site`), and put a link plus small base / head / diff images of the
+          changed shots into the sticky comment. Needs Pages enabled with source "GitHub Actions", and the caller to
+          grant `contents: write`, `pages: write` and `id-token: write` (only the publish job uses them; the job that
+          runs the PR's code keeps a read-only token).
           A fork's pull request is never published.
         required: false
         type: boolean
@@ -389,9 +390,13 @@ jobs:
     if: ${{ always() && !cancelled() && inputs.pages && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: # deploy-pages needs the job to run in the Pages environment
+      name: github-pages
+      url: ${{ steps.pages.outputs.url }}
     permissions:
-      contents: write # rewrite the visual-reports branch
-      pages: write # ask Pages to build it
+      contents: write # rewrite refs/visual-reports/site
+      pages: write # deploy the site
+      id-token: write # deploy-pages proves the deployment's origin with an OIDC token
       pull-requests: write # the gallery in the sticky comment
     steps:
       - name: Download the report

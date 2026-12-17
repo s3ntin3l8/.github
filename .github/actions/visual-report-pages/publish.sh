@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
 # Publishes a visual-kit report to the repository's GitHub Pages site (visual-check.yml's `pages` input).
 #
-# Pages serves BRANCH (`visual-reports`): `pr-<n>/` per open pull request, `main/` for the default branch's latest push,
-# an index, and `.nojekyll`. Each publish rewrites the branch as one parentless commit (force-pushed with a lease on the
-# commit it read, retried when another publish won the race), so it never grows a history. Reports of pull requests
-# closed more than KEEP_CLOSED_DAYS ago are dropped on the way: a merged PR's comment keeps working links and images
-# for a while after the merge. Only static files are published: the report is produced by the
-# pull request's code, so anything but HTML, PNG, JSON, Markdown, CSS and text (or a symlink) is refused.
+# The site (`pr-<n>/` per open pull request, `main/` for the default branch's latest push, an index, and `.nojekyll`) is
+# kept as one parentless commit under STATE_REF (`refs/visual-reports/site`), force-pushed with a lease on the commit it
+# read, retried when another publish won the race, so it never grows a history. It is NOT under refs/heads/*: the
+# default refspec of `git clone` / `git fetch` does not match it, so developers never download report content. The
+# action then uploads the finished site (SITE_OUT, reported as the `site-path` output) with upload-pages-artifact and
+# deploys it with deploy-pages (Pages source "GitHub Actions"). Reports of pull requests closed more than
+# KEEP_CLOSED_DAYS ago are dropped on the way: a merged PR's comment keeps working links and images for a while after
+# the merge. Migration: while STATE_REF does not exist yet, the site is seeded from the old `refs/heads/$BRANCH`
+# (`visual-reports`) if there is one, so existing reports survive the switch. Only static files are published: the
+# report is produced by the pull request's code, so anything but HTML, PNG, JSON, Markdown, CSS and text (or a symlink)
+# is refused.
 #
-# Environment: REPORT, SLOT, BRANCH, REPO, GH_TOKEN, KEEP_CLOSED_DAYS (default 30); tests: REMOTE (a local repository instead of GitHub), NO_PAGES_API.
+# Environment: REPORT, SLOT, REPO, GH_TOKEN, KEEP_CLOSED_DAYS (default 30), STATE_REF, BRANCH (the legacy branch to seed
+# from), SITE_OUT (where the finished site is copied; default under RUNNER_TEMP); tests: REMOTE (a local repository
+# instead of GitHub), NO_PAGES_API.
 set -euo pipefail
 
 say() { echo "visual-report-pages: $*"; }
@@ -22,6 +29,11 @@ bad=$(find "$REPORT" -type f ! \( -name '*.html' -o -name '*.png' -o -name '*.js
 [ -z "$bad" ] || die "the report holds files that are not static report files: $(printf '%s ' "$bad")"
 REPORT=$(cd "$REPORT" && pwd)
 REMOTE=${REMOTE:-https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git}
+STATE_REF=${STATE_REF:-refs/visual-reports/site}
+BRANCH=${BRANCH:-visual-reports}
+[[ "$STATE_REF" =~ ^refs/[A-Za-z0-9._/-]+$ && "$STATE_REF" != refs/heads/* && "$STATE_REF" != refs/tags/* ]] ||
+  die "state-ref must be a ref outside refs/heads/ and refs/tags/ (so a clone never fetches it), not '$STATE_REF'"
+SITE_OUT=${SITE_OUT:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/visual-report-site}
 
 # Pull requests whose reports stay: the open ones and those closed within KEEP_CLOSED_DAYS. A failed or partial read
 # drops nothing. The closed ones come from the pulls API sorted by last update (closing a PR updates it), read page by
@@ -104,9 +116,13 @@ for attempt in 1 2 3 4 5; do
   git config user.name "github-actions[bot]"
   git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
   lease=""
-  if git fetch -q --depth=1 "$REMOTE" "refs/heads/$BRANCH" 2>/dev/null; then
+  if git fetch -q --depth=1 "$REMOTE" "$STATE_REF" 2>/dev/null; then
     lease=$(git rev-parse FETCH_HEAD)
     git checkout -q --detach FETCH_HEAD
+  elif git fetch -q --depth=1 "$REMOTE" "refs/heads/$BRANCH" 2>/dev/null; then
+    # Not migrated yet: start from the old branch's site. No lease: the first push of STATE_REF must create it.
+    git checkout -q --detach FETCH_HEAD
+    say "seeding $STATE_REF from the old $BRANCH branch"
   fi
   for d in pr-*; do
     [ -d "$d" ] || continue
@@ -125,9 +141,13 @@ for attempt in 1 2 3 4 5; do
   git add -A
   git commit -q -m "visual reports: $SLOT"
   if [ -n "$lease" ]; then
-    if git push -q --force-with-lease="refs/heads/$BRANCH:$lease" "$REMOTE" "HEAD:refs/heads/$BRANCH" 2>/dev/null; then pushed=1; else pushed=0; fi
+    if git push -q --force-with-lease="$STATE_REF:$lease" "$REMOTE" "HEAD:$STATE_REF" 2>/dev/null; then pushed=1; else pushed=0; fi
   else
-    if git push -q "$REMOTE" "HEAD:refs/heads/$BRANCH" 2>/dev/null; then pushed=1; else pushed=0; fi
+    if git push -q "$REMOTE" "HEAD:$STATE_REF" 2>/dev/null; then pushed=1; else pushed=0; fi
+  fi
+  if [ "$pushed" = 1 ]; then
+    rm -rf "$SITE_OUT"; mkdir -p "$SITE_OUT"
+    git archive HEAD | tar -x -C "$SITE_OUT"
   fi
   cd "$work"
   if [ "$pushed" = 1 ]; then say "published $SLOT (attempt $attempt)"; break; fi
@@ -138,9 +158,10 @@ done
 
 url=""
 if [ -z "${NO_PAGES_API:-}" ]; then
-  # A push by the workflow token may not start a Pages build on its own: ask for one.
-  gh api -X POST "repos/$REPO/pages/builds" --silent 2>/dev/null || say "could not request a Pages build (is Pages enabled with the $BRANCH branch as its source?)"
   if base=$(gh api "repos/$REPO/pages" --jq .html_url 2>/dev/null); then url="${base%/}/$SLOT/"; fi
 fi
-[ -z "${GITHUB_OUTPUT:-}" ] || echo "url=$url" >> "$GITHUB_OUTPUT"
-say "url: ${url:-none (no Pages site)}"
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+  echo "url=$url" >> "$GITHUB_OUTPUT"
+  echo "site-path=$SITE_OUT" >> "$GITHUB_OUTPUT"
+fi
+say "state: $STATE_REF; site: $SITE_OUT; url: ${url:-none (no Pages site)}"
