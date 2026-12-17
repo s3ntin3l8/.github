@@ -1,10 +1,10 @@
 name: Visual report pages
 description: >
-  Publishes a visual-kit report folder to the repository's GitHub Pages site, under `pr-<n>/` or `main/`. The site's state
-  is one parentless commit under `refs/visual-reports/site` (not a branch, so a clone never downloads it); the action
-  deploys it with upload-pages-artifact and deploy-pages (Pages source "GitHub Actions"). Needs the job to grant
-  `contents: write`, `pages: write` and `id-token: write`. Reports of pull requests closed more than `keep-closed-days`
-  ago are dropped.
+  Adds a visual-kit report folder to the repository's GitHub Pages site, under `pr-<n>/` or `main/`. With the Pages source
+  "GitHub Actions" the site is kept under `refs/visual-reports/site` (not a branch, so a clone never downloads it) and the
+  caller deploys that ref when the `deploy` output is `true`; with "Deploy from a branch" it is kept on the `visual-reports`
+  branch, which Pages builds itself. Needs `contents: write` and `pages: write`. Reports of pull requests closed more than
+  `keep-closed-days` ago are dropped.
 
 inputs:
   report-path:
@@ -22,7 +22,7 @@ inputs:
     required: false
     default: 'refs/visual-reports/site'
   branch:
-    description: "The old branch Pages used to serve: while `state-ref` does not exist yet, the site is seeded from it (migration)."
+    description: "The branch that keeps the site while the Pages source is a branch; `state-ref` is seeded from it after the switch."
     required: false
     default: 'visual-reports'
 
@@ -30,6 +30,9 @@ outputs:
   url:
     description: The published report's URL (empty when the repository has no Pages site).
     value: ${{ steps.publish.outputs.url }}
+  deploy:
+    description: "`true` when the caller has to deploy `state-ref` to Pages (Pages source GitHub Actions)."
+    value: ${{ steps.publish.outputs.deploy }}
 
 runs:
   using: composite
@@ -46,13 +49,3 @@ runs:
         REPO: ${{ github.repository }}
         GH_TOKEN: ${{ github.token }}
       run: bash "$GITHUB_ACTION_PATH/publish.sh"
-
-    - name: Upload the site
-      if: ${{ steps.publish.outputs.site-path != '' }}
-      uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-      with:
-        path: ${{ steps.publish.outputs.site-path }}
-
-    - name: Deploy it to Pages
-      if: ${{ steps.publish.outputs.site-path != '' }}
-      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

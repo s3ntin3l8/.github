@@ -103,11 +103,11 @@ on:
         default: false
       pages:
         description: >-
-          Publish each report to the repository's GitHub Pages site (`pr-<n>/`, `main/`), deployed from a ref outside
-          `refs/heads/*` (`refs/visual-reports/site`), and put a link plus small base / head / diff images of the
-          changed shots into the sticky comment. Needs Pages enabled with source "GitHub Actions", and the caller to
-          grant `contents: write`, `pages: write` and `id-token: write` (only the publish job uses them; the job that
-          runs the PR's code keeps a read-only token).
+          Publish each report to the repository's GitHub Pages site (`pr-<n>/`, `main/`) and put a link plus small
+          base / head / diff images of the changed shots into the sticky comment. Needs Pages enabled with the source
+          "GitHub Actions" (a source branch `visual-reports` still works, but every clone downloads it), and the caller
+          to grant `contents: write`, `pages: write` and `id-token: write` (only the publish and deploy jobs use them;
+          the job that runs the PR's code keeps a read-only token).
           A fork's pull request is never published.
         required: false
         type: boolean
@@ -389,15 +389,14 @@ jobs:
     needs: visual-check
     if: ${{ always() && !cancelled() && inputs.pages && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20 # covers the whole-site archive and upload, and deploy-pages' own 10-minute timeout
-    environment: # deploy-pages needs the job to run in the Pages environment
-      name: github-pages
-      url: ${{ steps.pages.outputs.url }}
+    timeout-minutes: 10
     permissions:
-      contents: write # rewrite refs/visual-reports/site
-      pages: write # deploy the site
-      id-token: write # deploy-pages proves the deployment's origin with an OIDC token
+      contents: write # rewrite the ref that keeps the site
+      pages: write # read the Pages source; ask for a build when it is a branch
       pull-requests: write # the gallery in the sticky comment
+    outputs:
+      url: ${{ steps.pages.outputs.url }}
+      deploy: ${{ steps.pages.outputs.deploy }}
     steps:
       - name: Download the report
         id: download
@@ -422,6 +421,47 @@ jobs:
           mode: gallery
           report-path: report
           pages-url: ${{ steps.pages.outputs.url }}
+
+  # Only with the Pages source "GitHub Actions". It deploys what the ref holds when it runs, not what this run published:
+  # the concurrency group drops an older waiting deploy for a newer one, and nothing is lost because the newer one
+  # carries both reports. Its own job, so that only it gets the OIDC token and the Pages environment.
+  deploy:
+    needs: publish
+    if: ${{ always() && !cancelled() && needs.publish.outputs.deploy == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20 # deploy-pages alone may take 10
+    concurrency:
+      group: visual-report-pages
+      cancel-in-progress: false
+    environment: # deploy-pages requires one
+      name: github-pages
+      url: ${{ needs.publish.outputs.url }}
+    permissions:
+      contents: read # fetch refs/visual-reports/site
+      pages: write # deploy the site
+      id-token: write # deploy-pages proves the deployment's origin with an OIDC token
+    steps:
+      - name: Fetch the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REMOTE: ${{ github.server_url }}/${{ github.repository }}.git
+        run: |
+          git init -q state && mkdir site
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -C state -c "http.extraHeader=AUTHORIZATION: basic $auth" fetch -q --depth=1 "$REMOTE" refs/visual-reports/site
+          git -C state archive FETCH_HEAD | tar -x -C site
+
+      - name: Upload it
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          name: github-pages-${{ github.run_attempt }} # a re-run must not find two artifacts of one name
+          path: site
+
+      - name: Deploy it
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
 
   # drift-check: its own job, so drift on the default branch shows as a red `<caller job> / drift` on the commit (the
   # visual-check job itself is advisory). The merged PR got a comment from the step above.
