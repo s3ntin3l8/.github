@@ -389,7 +389,7 @@ jobs:
     needs: visual-check
     if: ${{ always() && !cancelled() && inputs.pages && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20 # covers the whole-site archive and upload, and deploy-pages' own 10-minute timeout
     environment: # deploy-pages needs the job to run in the Pages environment
       name: github-pages
       url: ${{ steps.pages.outputs.url }}
