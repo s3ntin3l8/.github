@@ -430,7 +430,7 @@ jobs:
     needs: publish
     if: ${{ always() && !cancelled() && needs.publish.outputs.deploy == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20 # deploy-pages alone may take 10
+    timeout-minutes: 30 # deploy-pages may take 10, twice
     concurrency:
       group: visual-report-pages
       cancel-in-progress: false
@@ -460,7 +460,22 @@ jobs:
           name: github-pages-${{ github.run_attempt }} # a re-run must not find two artifacts of one name
           path: site
 
+      # deploy-pages lists the run's artifacts once, right after the upload finalizes, and that listing can lag:
+      # it then fails with "No artifacts named github-pages-N" although the artifact is there. One retry after a
+      # pause covers it; a failure at that stage happens before any deployment is created.
       - name: Deploy it
+        id: deploy
+        continue-on-error: true
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+
+      - name: Wait before retrying
+        if: ${{ steps.deploy.outcome == 'failure' }}
+        run: sleep 30
+
+      - name: Deploy it again
+        if: ${{ steps.deploy.outcome == 'failure' }}
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
