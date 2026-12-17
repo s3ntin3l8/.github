@@ -462,7 +462,8 @@ jobs:
 
       # deploy-pages lists the run's artifacts once, right after the upload finalizes, and that listing can lag:
       # it then fails with "No artifacts named github-pages-N" although the artifact is there. One retry after a
-      # pause covers it; a failure at that stage happens before any deployment is created.
+      # pause covers it; a failure at that stage happens before any deployment is created. The retry runs after any
+      # failure, so a later one (a failed or timed-out deployment) gets one extra attempt on the same artifact too.
       - name: Deploy it
         id: deploy
         continue-on-error: true
