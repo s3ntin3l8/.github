@@ -76,7 +76,7 @@ When you change what permissions a workflow needs, update the per-workflow
 | `dependency-review` | `contents: read` |
 | `hermes-review` | `contents: read` (all `gh` calls use the Hermes App token) |
 | `visual-refresh` | `contents: write`, `pull-requests: write`, `actions: write` (self-approves its own bot-branch runs) |
-| `visual-check` | `contents: read`, `pull-requests: write` (the optional `health` job: `contents: read`) |
+| `visual-check` | `contents: read`, `pull-requests: write` (the optional `health` job: `contents: read`; with `pages: true` the caller also grants `contents: write`, `pages: write`, `id-token: write` for the `publish` and `deploy` jobs) |
 
 ## Hermes reviews this repo's own PRs
 
