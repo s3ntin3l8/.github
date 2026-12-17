@@ -17,7 +17,8 @@ cat > "$TMP/bin/gh" <<'GH'
 case "$*" in
   "api repos/o/r/pulls?state=closed"*"&page=1 "*) [ ! -e "$STATE/closed-fails" ] || exit 1; cat "$STATE/closed" ;;
   "api repos/o/r/pulls?state=closed"*) ;;
-  "api repos/o/r/pages "*) if [ -e "$STATE/pages" ]; then cat "$STATE/pages"; else cat "$STATE/pages-error" >&2; exit 1; fi ;;
+  "api repos/o/r/pages "*) if [ -e "$STATE/pages-fails-once" ]; then rm "$STATE/pages-fails-once"; echo "HTTP 502" >&2; exit 1; fi
+    if [ -e "$STATE/pages" ]; then cat "$STATE/pages"; else cat "$STATE/pages-error" >&2; exit 1; fi ;;
   "api -X POST repos/o/r/pages/builds "*) echo build >> "$STATE/builds" ;;
   "pr list "*) cat "$STATE/open" 2>/dev/null ;;
   *) echo "UNEXPECTED gh $*" >> "$STATE/log"; exit 1 ;;
@@ -217,6 +218,12 @@ fresh source-none
 echo "gh: Not Found (HTTP 404)" > "$STATE/pages-error"
 publish SLOT=pr-7 NO_PAGES_API=
 check "no Pages site: kept on the branch, no URL" bash -c "grep -qx url= '$STATE/output' && grep -qx deploy=false '$STATE/output'"
+
+fresh source-retry
+echo "workflow https://o.github.io/r/" > "$STATE/pages"; touch "$STATE/pages-fails-once"
+publish SLOT=pr-7 NO_PAGES_API=
+check "Pages settings read on the second try: published" has "pr-7/index.html"
+check "Pages settings read on the second try: no branch is created" no_ref refs/heads/visual-reports
 
 fresh source-unreadable
 echo "gh: Server Error (HTTP 502)" > "$STATE/pages-error"

@@ -27,6 +27,9 @@ inputs:
     default: 'visual-reports'
 
 outputs:
+  state-ref:
+    description: "The ref to deploy: the `state-ref` input, so its default is defined only here."
+    value: ${{ inputs.state-ref }}
   url:
     description: The published report's URL (empty when the repository has no Pages site).
     value: ${{ steps.publish.outputs.url }}

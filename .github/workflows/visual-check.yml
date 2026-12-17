@@ -397,6 +397,7 @@ jobs:
     outputs:
       url: ${{ steps.pages.outputs.url }}
       deploy: ${{ steps.pages.outputs.deploy }}
+      state-ref: ${{ steps.pages.outputs.state-ref }}
     steps:
       - name: Download the report
         id: download
@@ -445,11 +446,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REMOTE: ${{ github.server_url }}/${{ github.repository }}.git
+          STATE_REF: ${{ needs.publish.outputs.state-ref }}
         run: |
           git init -q state && mkdir site
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
-          git -C state -c "http.extraHeader=AUTHORIZATION: basic $auth" fetch -q --depth=1 "$REMOTE" refs/visual-reports/site
+          git -C state -c "http.extraHeader=AUTHORIZATION: basic $auth" fetch -q --depth=1 "$REMOTE" "$STATE_REF"
           git -C state archive FETCH_HEAD | tar -x -C site
 
       - name: Upload it
