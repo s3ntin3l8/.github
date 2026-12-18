@@ -258,6 +258,16 @@ out() { grep -qx -- "$1" "$STATE/out"; }
 posted() { grep -q "create" "$STATE/log"; }
 said() { grep -q -F -- "$1" "$STATE/summary"; }
 
+# A parent commit with a scene list, in a throwaway repository: the drift step reads it with `git show`.
+PARENT_REPO="$TMP/parent-repo"
+git init -q "$PARENT_REPO"
+mkdir -p "$PARENT_REPO/visual"
+printf '{"scenes":[{"name":"jobs"},{"name":"menu"},{"name":"cards"}]}\n' > "$PARENT_REPO/visual/scenes.json"
+git -C "$PARENT_REPO" add -A
+git -C "$PARENT_REPO" -c user.name=t -c user.email=t@t commit -q -m parent
+PARENT=$(git -C "$PARENT_REPO" rev-parse HEAD)
+drift_parent() { (cd "$PARENT_REPO" && drift PARENT_SHA="$PARENT" "$@"); }
+
 fresh drift-nothing
 summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"same"}]}'
 drift
@@ -281,6 +291,59 @@ check "drift: names the scenes" out "scenes=jobs,menu"
 check "drift: comments on the merged PR" posted
 check "drift: the comment names them" bash -c "grep -l 'Visual drift' '$STATE'/comments/* | xargs grep -q -F '\`jobs\`, \`menu\`'"
 check "drift: the job summary too" said "Visual drift"
+
+# The parent's capture of a scene failed: visual-kit reports it `new`, but the parent's scene list had it.
+fresh drift-base-failed
+summary_json '{"entries":[{"file":"jobs.desktop.dark.png","scene":"jobs","result":"new"},{"file":"jobs.phone.dark.png","scene":"jobs","result":"new"},{"file":"cards.desktop.dark.png","scene":"cards","result":"same"}]}'
+merged_pr "cards"
+printf '<!-- visual-expect: none -->\n' > "$STATE/pr_body"
+drift_parent
+check "drift base-failed: a new entry of a scene the parent had is not drift" out "drift=false"
+check "drift base-failed: and it is a verdict" out "judged=true"
+check "drift base-failed: nothing is posted" bash -c "! grep -q create '$STATE/log'"
+check "drift base-failed: the scene is named as not judged" said "not judged (base capture failed): \`jobs\`"
+
+# A scene the commit adds is absent from the parent's list: still drift unless declared.
+fresh drift-new-scene
+summary_json '{"entries":[{"file":"fresh.desktop.dark.png","scene":"fresh","result":"new"}]}'
+merged_pr "cards"
+printf '<!-- visual-expect: none -->\n' > "$STATE/pr_body"
+drift_parent
+check "drift new scene: one the parent lacked and the PR did not declare is drift" out "drift=true"
+check "drift new scene: names it" out "scenes=fresh"
+check "drift new scene: and nothing is called base-failed" bash -c "! grep -q 'base capture failed' '$STATE/summary'"
+
+fresh drift-new-scene-declared
+summary_json '{"entries":[{"file":"fresh.desktop.dark.png","scene":"fresh","result":"new"}]}'
+merged_pr "cards"
+printf '<!-- visual-expect: fresh -->\n' > "$STATE/pr_body"
+drift_parent
+check "drift new scene: a declared one is not drift" out "drift=false"
+
+# Both at once: the failed scene is set aside, the real change still counts.
+fresh drift-base-failed-and-changed
+summary_json '{"entries":[{"file":"jobs.desktop.dark.png","scene":"jobs","result":"new"},{"file":"menu.desktop.dark.png","scene":"menu","result":"changed"},{"file":"fresh.desktop.dark.png","scene":"fresh","result":"new"}]}'
+merged_pr "cards"
+printf '<!-- visual-expect: none -->\n' > "$STATE/pr_body"
+drift_parent
+check "drift mixed: only the changed and the genuinely new scene are drift" out "scenes=fresh,menu"
+check "drift mixed: the base-failed one is still named" said "not judged (base capture failed): \`jobs\`"
+
+# A scene that changed against a render that exists is drift whatever the parent's list says.
+fresh drift-changed-in-parent
+summary_json '{"entries":[{"file":"jobs.desktop.dark.png","scene":"jobs","result":"changed"}]}'
+merged_pr "cards"
+printf '<!-- visual-expect: none -->\n' > "$STATE/pr_body"
+drift_parent
+check "drift: a changed scene is drift even when the parent had it" out "drift=true"
+
+# No readable parent list (a missing file or commit) changes nothing: `new` counts as before.
+fresh drift-no-parent-list
+summary_json '{"entries":[{"file":"jobs.desktop.dark.png","scene":"jobs","result":"new"}]}'
+merged_pr "cards"
+printf '<!-- visual-expect: none -->\n' > "$STATE/pr_body"
+drift
+check "drift: with no readable parent scene list a new scene is still drift" out "drift=true"
 
 fresh drift-detail
 summary_json '{"entries":[
