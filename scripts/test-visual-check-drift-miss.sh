@@ -43,6 +43,14 @@ for drift, on_miss, changed, routes in cases:
     want = (not want_parent and not routes, want_parent, bool(routes))
     if got != want:
         sys.exit(f"FAIL: restore conditions for DRIFT={drift} drift-on-miss={on_miss} harness-changed={changed!r} routes={routes!r}: {got}, want {want}")
+# All four cache steps use visual-kit's own folder under the check step's XDG_CACHE_HOME, and nothing wider.
+save = next(s for s in steps if s.get("name") == "Save this commit's render as a base")
+want_path = "${{ runner.temp }}/visual-kit-cache/visual-kit"
+if check["env"]["XDG_CACHE_HOME"] + "/visual-kit" != want_path:
+    sys.exit("FAIL: the cache path must be visual-kit's folder under the check step's XDG_CACHE_HOME")
+for s in restore + [save]:
+    if s["with"]["path"] != want_path:
+        sys.exit(f"FAIL: {s['name']!r} caches {s['with']['path']!r}, want {want_path!r}")
 # A narrowed run restores the full render's key and never saves under it.
 if not restore[2]["uses"].startswith("actions/cache/restore@") or restore[2]["with"] != restore[1]["with"]:
     sys.exit("FAIL: the narrowed restore must be restore-only, on the same key and path")
