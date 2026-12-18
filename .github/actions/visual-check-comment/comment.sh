@@ -242,14 +242,22 @@ drift() {
   # scene list: a `new` entry of a scene the parent already had cannot have been added by this commit, so it was not
   # judged (the scene failed on the base). A scene absent from the parent stays new, and drift unless declared.
   # A parent whose list cannot be read judges nothing differently from before.
-  parent_scenes=$(git show "$PARENT_SHA:${SCENES_FILE:-visual/scenes.json}" 2>/dev/null | jq -c '[(.scenes // [])[]?.name | strings]' 2>/dev/null) || parent_scenes=""
+  parent_scenes=""
+  # An empty PARENT_SHA would make `git show ":path"` read the index, i.e. this commit's own list.
+  if [ -n "${PARENT_SHA:-}" ]; then
+    parent_scenes=$(git show "$PARENT_SHA:visual/scenes.json" 2>/dev/null | jq -c '[(.scenes // [])[]?.name | strings]' 2>/dev/null) || parent_scenes=""
+  fi
   [ -n "$parent_scenes" ] || parent_scenes='[]'
   changed=$(jq -r --argjson parent "$parent_scenes" "[.entries[] | select(.result != \"same\" and (.result != \"new\" or (($SCENE) as \$s | \$parent | index(\$s) | not))) | $SCENE] | unique | .[]" "$json") || { note "Unreadable report: drift could not be judged."; return 0; }
   base_failed=$(jq -r --argjson parent "$parent_scenes" "[.entries[] | select(.result == \"new\" and (($SCENE) as \$s | \$parent | index(\$s))) | $SCENE] | unique | .[]" "$json" 2>/dev/null) || base_failed=""
   if [ -n "$base_failed" ]; then
-    note "\`$short\`: not judged (base capture failed): $(printf '%s\n' "$base_failed" | sed 's/.*/`&`/' | paste -sd, - | sed 's/,/, /g'). The scene exists in \`${PARENT_SHA:0:7}\` but did not render there, so there is nothing to compare."
+    # shellcheck disable=SC2016 # literal backticks
+    note "\`$short\`: not judged (base capture failed): $(printf '%s\n' "$base_failed" | sed 's/.*/`&`/' | paste -sd, - | sed 's/,/, /g'). \`${PARENT_SHA:0:7}\` lists the scene but has no render of it, so there is nothing to compare."
   fi
-  if [ -z "$changed" ]; then note "No scene changed in \`$short\` against \`${PARENT_SHA:0:7}\`."; judged false; return 0; fi
+  if [ -z "$changed" ]; then
+    if [ -z "$base_failed" ]; then note "No scene changed in \`$short\` against \`${PARENT_SHA:0:7}\`."; else note "\`$short\`: nothing else changed against \`${PARENT_SHA:0:7}\`."; fi
+    judged false; return 0
+  fi
   if [ -n "${DOCKERFILE:-}" ] && ! git diff --quiet "$PARENT_SHA" "$COMMIT_SHA" -- "$DOCKERFILE" 2>/dev/null; then
     note "\`$short\` changes the renderer ($DOCKERFILE): $(printf '%s\n' "$changed" | wc -l | tr -d ' ') scene(s) moved with it. Not judged as drift."
     judged false

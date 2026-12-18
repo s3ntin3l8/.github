@@ -266,7 +266,7 @@ printf '{"scenes":[{"name":"jobs"},{"name":"menu"},{"name":"cards"}]}\n' > "$PAR
 git -C "$PARENT_REPO" add -A
 git -C "$PARENT_REPO" -c user.name=t -c user.email=t@t commit -q -m parent
 PARENT=$(git -C "$PARENT_REPO" rev-parse HEAD)
-drift_parent() { (cd "$PARENT_REPO" && drift PARENT_SHA="$PARENT" "$@"); }
+drift_parent() { (cd "$PARENT_REPO" && drift PARENT_SHA="$PARENT"); }
 
 fresh drift-nothing
 summary_json '{"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"same"}]}'
@@ -302,6 +302,15 @@ check "drift base-failed: a new entry of a scene the parent had is not drift" ou
 check "drift base-failed: and it is a verdict" out "judged=true"
 check "drift base-failed: nothing is posted" bash -c "! grep -q create '$STATE/log'"
 check "drift base-failed: the scene is named as not judged" said "not judged (base capture failed): \`jobs\`"
+check "drift base-failed: and the summary does not claim the scenes compared equal" bash -c "! grep -q 'No scene changed' '$STATE/summary'"
+
+# An empty parent must not read this commit's own list (git show of \":path\" reads the index).
+fresh drift-empty-parent
+summary_json '{"entries":[{"file":"jobs.desktop.dark.png","scene":"jobs","result":"new"}]}'
+merged_pr "cards"
+printf '<!-- visual-expect: none -->\n' > "$STATE/pr_body"
+(cd "$PARENT_REPO" && drift PARENT_SHA=)
+check "drift: an empty parent sets nothing aside" out "drift=true"
 
 # A scene the commit adds is absent from the parent's list: still drift unless declared.
 fresh drift-new-scene
