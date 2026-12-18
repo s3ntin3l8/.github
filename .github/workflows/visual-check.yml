@@ -240,8 +240,11 @@ jobs:
         if: ${{ inputs.base-cache && steps.narrow.outputs.routes == '' && (env.DRIFT != '1' || inputs.drift-on-miss || steps.base-key.outputs.harness-changed == 'true') }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          # visual-kit's own cache root (`$XDG_CACHE_HOME/visual-kit`, set for the check step below).
-          path: ${{ runner.temp }}/visual-kit-cache
+          # Only visual-kit's own cache root (`$XDG_CACHE_HOME/visual-kit`, XDG_CACHE_HOME set for the check step
+          # below), not all of XDG_CACHE_HOME: anything else the demo caches there (a Chromium download) stays out.
+          # The restore, the parent restore, the narrowed restore and the save must all use this one path: it is
+          # part of the cache version, so a step with another path never finds what the others filed.
+          path: ${{ runner.temp }}/visual-kit-cache/visual-kit
           key: ${{ steps.base-key.outputs.key }}
 
       - name: Restore the parent's render
@@ -252,7 +255,7 @@ jobs:
         if: ${{ env.DRIFT == '1' && !inputs.drift-on-miss && steps.base-key.outputs.harness-changed != 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/visual-kit-cache
+          path: ${{ runner.temp }}/visual-kit-cache/visual-kit
           key: ${{ steps.base-key.outputs.key }}
 
       - name: Restore the base render for a narrowed check
@@ -261,7 +264,7 @@ jobs:
         if: ${{ inputs.base-cache && steps.narrow.outputs.routes != '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/visual-kit-cache
+          path: ${{ runner.temp }}/visual-kit-cache/visual-kit
           key: ${{ steps.base-key.outputs.key }}
 
       - name: Set up Python
@@ -360,7 +363,7 @@ jobs:
         if: ${{ !cancelled() && env.DRIFT == '1' && steps.check.outputs.head-cached == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/visual-kit-cache
+          path: ${{ runner.temp }}/visual-kit-cache/visual-kit
           key: ${{ steps.base-key.outputs.head-key }}
 
       - name: Look for drift against the merged PR
