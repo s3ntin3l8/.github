@@ -16,6 +16,8 @@
 #                `visual-expect` are drift (another PR landed in between, or the change never went through a check).
 #                Comments on the merged PR, writes the job summary and sets the `drift` output; a commit that
 #                changes the renderer (DOCKERFILE) is reported, not judged.
+#                A scene reported `new` that the parent's visual/scenes.json already had failed to render on the parent:
+#                it is named as not judged (base capture failed), not drift. A scene the parent lacked stays `new`.
 #
 #   MODE=routes  before rendering a narrowed check: which scenes to render (output `routes`, empty = all); routes.sh.
 #
@@ -229,14 +231,33 @@ drift_detail() {
 }
 
 drift() {
-  local json="$REPORT_PATH/summary.json" short=${COMMIT_SHA:0:7} changed declared="" sources=() id comment record found unexpected list body
+  local json="$REPORT_PATH/summary.json" short=${COMMIT_SHA:0:7} changed base_failed parent_scenes declared="" sources=() id comment record found unexpected list body
   output() { if [ -n "${GITHUB_OUTPUT:-}" ]; then printf '%s\n' "$1" >> "$GITHUB_OUTPUT"; fi; }
   note() { printf '%s\n' "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; say "$1"; }
   # judged=true only once a verdict exists: the drift job reports "could not judge" for anything else.
   judged() { output "judged=true"; output "drift=$1"; }
   if [ ! -f "$json" ]; then note "No report for \`$short\`: drift could not be judged (see the check step)."; return 0; fi
-  changed=$(jq -r "[.entries[] | select(.result != \"same\") | $SCENE] | unique | .[]" "$json") || { note "Unreadable report: drift could not be judged."; return 0; }
-  if [ -z "$changed" ]; then note "No scene changed in \`$short\` against \`${PARENT_SHA:0:7}\`."; judged false; return 0; fi
+  # visual-kit's report has no field for "the base capture failed": a scene that failed on the parent is just missing
+  # there, so its entries read `new`, as a scene added by the commit does. What tells them apart is the parent's own
+  # scene list: a `new` entry of a scene the parent already had cannot have been added by this commit, so it was not
+  # judged (the scene failed on the base). A scene absent from the parent stays new, and drift unless declared.
+  # A parent whose list cannot be read judges nothing differently from before.
+  parent_scenes=""
+  # An empty PARENT_SHA would make `git show ":path"` read the index, i.e. this commit's own list.
+  if [ -n "${PARENT_SHA:-}" ]; then
+    parent_scenes=$(git show "$PARENT_SHA:visual/scenes.json" 2>/dev/null | jq -c '[(.scenes // [])[]?.name | strings]' 2>/dev/null) || parent_scenes=""
+  fi
+  [ -n "$parent_scenes" ] || parent_scenes='[]'
+  changed=$(jq -r --argjson parent "$parent_scenes" "[.entries[] | select(.result != \"same\" and (.result != \"new\" or (($SCENE) as \$s | \$parent | index(\$s) | not))) | $SCENE] | unique | .[]" "$json") || { note "Unreadable report: drift could not be judged."; return 0; }
+  base_failed=$(jq -r --argjson parent "$parent_scenes" "[.entries[] | select(.result == \"new\" and (($SCENE) as \$s | \$parent | index(\$s))) | $SCENE] | unique | .[]" "$json" 2>/dev/null) || base_failed=""
+  if [ -n "$base_failed" ]; then
+    # shellcheck disable=SC2016 # literal backticks
+    note "\`$short\`: not judged (base capture failed): $(printf '%s\n' "$base_failed" | sed 's/.*/`&`/' | paste -sd, - | sed 's/,/, /g'). \`${PARENT_SHA:0:7}\` lists the scene but has no render of it, so there is nothing to compare."
+  fi
+  if [ -z "$changed" ]; then
+    if [ -z "$base_failed" ]; then note "No scene changed in \`$short\` against \`${PARENT_SHA:0:7}\`."; else note "\`$short\`: nothing else changed against \`${PARENT_SHA:0:7}\`."; fi
+    judged false; return 0
+  fi
   if [ -n "${DOCKERFILE:-}" ] && ! git diff --quiet "$PARENT_SHA" "$COMMIT_SHA" -- "$DOCKERFILE" 2>/dev/null; then
     note "\`$short\` changes the renderer ($DOCKERFILE): $(printf '%s\n' "$changed" | wc -l | tr -d ' ') scene(s) moved with it. Not judged as drift."
     judged false
