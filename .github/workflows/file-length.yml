@@ -1,0 +1,52 @@
+name: 'File length'
+
+# The file-size ratchet (s3ntin3l8/filelength): no tracked source file may grow
+# past the code-line limit, and files already over it may only shrink. The
+# caller keeps a `.filelength.json` (optional) and a baseline file in its repo.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "filelength release tag to run (e.g. 'v0.1.0'). Pin it in the caller and bump it deliberately."
+        required: false
+        type: string
+        default: 'v0.1.0'
+
+jobs:
+  file-length:
+    name: 'File length'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: 'Checkout'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # Full history for every branch: -base reads the baseline on origin/<base>.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 'Install filelength'
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$(mktemp -d)"
+          gh release download "$VERSION" -R s3ntin3l8/filelength -D "$dir" \
+            -p checksums.txt -p filelength_linux_amd64
+          (cd "$dir" && sha256sum -c --ignore-missing checksums.txt)
+          install -m 0755 "$dir/filelength_linux_amd64" "$RUNNER_TEMP/filelength"
+          "$RUNNER_TEMP/filelength" -version
+      - name: 'Check'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${BASE_REF:-}" ]; then
+            "$RUNNER_TEMP/filelength" -base "origin/${BASE_REF}"
+          else
+            "$RUNNER_TEMP/filelength"
+          fi

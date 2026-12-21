@@ -99,6 +99,23 @@ Automated versioning and changelogs.
 - **Manual runs:** give the caller `workflow_dispatch:` (Mullion's Run button needs it). The job only runs on the repo's default branch (a dispatch from another ref is a no-op), and runs are serialized per repository, so a manual run waits behind a push-triggered one instead of racing it (one run can wait; a newer pending run replaces an older one).
 - **Optional secrets `RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY`** (opt-in, pass via `secrets: inherit`): a dedicated GitHub App (Contents, Pull requests, Workflows: read & write) that creates the GitHub Release + tag. Without it, `GITHUB_TOKEN` can only tag the default branch's HEAD, so one failed release-PR-merge run wedges every later run on a 403 until an operator runs `gh release create` by hand. With it, the release runs as the App while the release PR is still opened by `github-actions[bot]` (so Hermes auto-review and PR CI are unaffected). Note an App-created release fires `on: release` / `on: push: tags`, which a `GITHUB_TOKEN` one does not. No change to the caller `permissions:` above.
 
+### [File-Length](.github/workflows/file-length.yml)
+A per-file code-line ceiling with a ratchet baseline ([s3ntin3l8/filelength](https://github.com/s3ntin3l8/filelength)): every file stays at or under the limit (default 1200 code lines), files already over it are recorded in a baseline and may only shrink, and on a pull request `-base` also refuses a baseline entry that was added or raised against the base branch.
+- **Caller permissions (required):** `contents: read`.
+- **Inputs:** `version` (default `v0.1.0`; the filelength release to run: the binary is downloaded from that release and checked against its `checksums.txt`). Pin it in the caller and bump it on purpose.
+- **Expects:** a baseline file in the repo (create it once with `filelength -init`), plus an optional `.filelength.json` for the limit, baseline path and excludes. Run it from a `pull_request` and a `push` to the default branch.
+- **Local hook:** for Go repos, a pre-commit `repo: local` hook with `entry: go run github.com/s3ntin3l8/filelength/cmd/filelength@v0.1.0`, `language: system`, `always_run: true`, `pass_filenames: false`.
+
+```yaml
+jobs:
+  file-length:
+    permissions:
+      contents: read
+    uses: s3ntin3l8/.github/.github/workflows/file-length.yml@main
+    with:
+      version: v0.1.0
+```
+
 ### [Cleanup-GHCR](.github/workflows/ghcr-cleanup.yml)
 Prunes a GHCR package on a schedule: dangling untagged versions, `sha-*` build tags beyond the newest N, old `audit-<run>-<attempt>` candidate tags (left behind by `docker-publish`'s `audit-command` flow; a promoted image only loses the tag, a superseded or failed-audit image goes with it).
 - **Caller permissions (required):** `packages: write`.
