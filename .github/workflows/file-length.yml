@@ -7,10 +7,15 @@ on:
   workflow_call:
     inputs:
       version:
-        description: "filelength release tag to run (e.g. 'v0.1.0'). Pin it in the caller and bump it deliberately."
+        description: "filelength release tag to run (e.g. 'v0.3.0'). Pin it in the caller and bump it deliberately."
         required: false
         type: string
-        default: 'v0.1.0'
+        default: 'v0.3.0'
+      strict:
+        description: "Pass -strict on pull requests: fail instead of passing quietly when the raised-entry check cannot run. Needs version >= v0.3.0, and must stay false for the PR that first adopts the guard."
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   file-length:
@@ -42,11 +47,14 @@ jobs:
       - name: 'Check'
         env:
           BASE_REF: ${{ github.base_ref }}
+          STRICT: ${{ inputs.strict }}
         shell: bash
         run: |
           set -euo pipefail
           if [ -n "${BASE_REF:-}" ]; then
-            "$RUNNER_TEMP/filelength" -base "origin/${BASE_REF}"
+            flags=()
+            if [ "$STRICT" = "true" ]; then flags+=(-strict); fi
+            "$RUNNER_TEMP/filelength" -base "origin/${BASE_REF}" "${flags[@]}"
           else
             "$RUNNER_TEMP/filelength"
           fi

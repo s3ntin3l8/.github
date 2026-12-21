@@ -102,9 +102,9 @@ Automated versioning and changelogs.
 ### [File-Length](.github/workflows/file-length.yml)
 A per-file code-line ceiling with a ratchet baseline ([s3ntin3l8/filelength](https://github.com/s3ntin3l8/filelength)): every file stays at or under the limit (default 1200 code lines), files already over it are recorded in a baseline and may only shrink, and on a pull request `-base` also refuses a baseline entry that was added or raised against the base branch.
 - **Caller permissions (required):** `contents: read`.
-- **Inputs:** `version` (default `v0.1.0`; the filelength release to run: the binary is downloaded from that release and checked against its `checksums.txt`). Pin it in the caller and bump it on purpose.
+- **Inputs:** `strict` (default `false`; passes `-strict` on pull requests so a missing base ref or a base without a baseline fails instead of passing quietly; needs `version` >= `v0.3.0` and stays off for the PR that first adopts the guard). `version` (default `v0.3.0`; the filelength release to run: the binary is downloaded from that release and checked against its `checksums.txt`). Pin it in the caller and bump it on purpose.
 - **Expects:** a baseline file in the repo (create it once with `filelength -init`), plus an optional `.filelength.json` for the limit, baseline path and excludes. Run it from a `pull_request` and a `push` to the default branch.
-- **Local hook:** for Go repos, a pre-commit `repo: local` hook with `entry: go run github.com/s3ntin3l8/filelength/cmd/filelength@v0.1.0`, `language: system`, `always_run: true`, `pass_filenames: false`.
+- **Local hook:** `repo: https://github.com/s3ntin3l8/filelength`, `rev: v0.3.0`, `hooks: [{id: filelength}]` (pre-commit builds the tool; no Go setup needed).
 
 ```yaml
 jobs:
