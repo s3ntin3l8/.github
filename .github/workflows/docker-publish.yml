@@ -657,11 +657,11 @@ jobs:
             fi
             printf '%s\n' "$out" >&2
             if ! grep -Eq "$transient" <<< "$out"; then
-              echo "::error::cosign sign failed for ${ref} (not a transient OIDC token fault, not retrying)"
+              echo "::error::cosign sign failed for ${ref} (not a transient signing fault, not retrying)"
               exit 1
             fi
             if [ "$attempt" -lt "$attempts" ]; then
-              echo "::warning::transient OIDC token fault signing ${ref} (attempt ${attempt}/${attempts}); retrying in $((attempt * 10))s"
+              echo "::warning::transient signing fault (OIDC token or Rekor entry conflict) signing ${ref} (attempt ${attempt}/${attempts}); retrying in $((attempt * 10))s"
               sleep $((attempt * 10))
             fi
           done
