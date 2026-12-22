@@ -9,7 +9,7 @@
 #   - with it: the candidate is audited first, the audited digest is signed BEFORE any
 #     release tag exists, and a failing audit publishes and signs nothing;
 #   - the audit command gets the candidate reference as its last argument;
-#   - signing retries only the transient OIDC token fault;
+#   - signing retries only a transient OIDC token fault or a Rekor entry conflict;
 #   - promotion fails unless every tag resolves to the audited digest.
 #
 # Usage: scripts/test-docker-publish-merge.sh
@@ -61,6 +61,12 @@ case "${FAKE_COSIGN:-ok}" in
     exit 0 ;;
   transient-always)
     echo "Error: fetching ambient OIDC credentials: unexpected status code 503" >&2; exit 1 ;;
+  rekor-conflict-once)
+    if [ "$n" -le 1 ]; then
+      echo 'Error: signing [x]: error signing bundle: [POST /api/v1/log/entries][409] createLogEntryConflict {"code":409,"message":"an equivalent entry already exists in the transparency log"}' >&2
+      exit 1
+    fi
+    exit 0 ;;
   permanent)
     echo "Error: signing [x]: getting signer: no ambient OIDC credentials: ACTIONS_ID_TOKEN_REQUEST_TOKEN missing" >&2; exit 1 ;;
 esac
@@ -161,6 +167,13 @@ export FAKE_COSIGN=transient-twice
 run_flow "Sign the image digest"; check "signing eventually succeeds" $?
 [ "$(count '^cosign sign')" = 3 ]; check "three attempts" $?
 [ "$(count '^sleep ')" = 2 ]; check "backed off between attempts" $?
+end_case
+
+echo "d2) a Rekor log-entry conflict is retried"
+new_case
+export FAKE_COSIGN=rekor-conflict-once
+run_flow "Sign the image digest"; check "signing eventually succeeds" $?
+[ "$(count '^cosign sign')" = 2 ]; check "two attempts" $?
 end_case
 
 echo "e) a permanent signing error fails at once"
