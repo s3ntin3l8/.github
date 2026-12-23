@@ -22,6 +22,15 @@ on:
         type: string
         default: security-extended,security-and-quality
 
+# A new push to a pull request cancels the analysis of its previous commit.
+# Every other run (push, schedule) gets its own group through `run_id`, so it is
+# neither cancelled nor dropped from the queue. `languages` keeps two calls in one
+# run apart. The group name must differ from the caller's own concurrency group,
+# or this called run would cancel its caller.
+concurrency:
+  group: codeql-${{ github.repository }}-${{ inputs.languages }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Normalize the languages input into a JSON array so the matrix below works
   # whether the caller passes plain CSV, a JSON array, or the legacy pre-quoted

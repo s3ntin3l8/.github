@@ -91,6 +91,7 @@ Multi-arch builds (amd64/arm64), GHCR push, and Cosign signing.
 Advanced semantic security scanning. Code scanning is free on public repos; private repos need GitHub Advanced Security.
 - **Caller permissions (required):** `actions: read`, `contents: read`, `security-events: write`.
 - **Inputs:** `languages` — comma-separated (`"python, javascript-typescript"`), a JSON array, or the legacy pre-quoted form.
+- **Concurrency:** built in, no caller change needed. A new push to a pull request cancels the running analysis of the same pull request (per `languages` value); push and scheduled runs are never cancelled. A caller that adds its own `concurrency` block must not use the same group name (`codeql-<repo>-<languages>-<pr number or run id>`), or the called run would cancel its own caller.
 
 ### [Release-Please](.github/workflows/release-please.yml)
 Automated versioning and changelogs.
