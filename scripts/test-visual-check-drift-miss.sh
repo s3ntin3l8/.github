@@ -233,6 +233,14 @@ check "key: a cacheKeyFiles change" out "harness-changed=true"
 commit scripts/demo/seed.sh two
 key harness
 check "key: a change inside a baseHarness folder" out "harness-changed=true"
+# visual/covers.json only picks a narrowed check's scenes: not part of the harness, even below a listed directory.
+commit visual/scenes.json '{"baseHarness":["scripts/demo","visual"],"cacheKeyFiles":["package-lock.json"]}'
+key dir
+plain_key=$(sed -n 's/^key=visual-kit-base-[0-9a-f]*-//p' "$STATE/out")
+commit visual/covers.json '{"a":["app.js"]}'
+key covers
+check "key: covers.json is no harness change" out "harness-changed=false"
+check "key: nor part of the cache key" grep -qx "key=visual-kit-base-[0-9a-f]*-$plain_key" "$STATE/out"
 commit visual/scenes.json '{"baseHarness":["scripts/demo"],"cacheKeyFiles":["package-lock.json"],"x":1}'
 key scenes
 check "key: a scenes.json change" out "harness-changed=true"

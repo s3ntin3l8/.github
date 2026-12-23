@@ -628,5 +628,138 @@ echo "$NARROW_JSON" > "$STATE/report/summary.json"
 run MODE=report NARROWED= DRIFT_COVERS=true
 check "full check: says nothing of narrowing" bash -c "! grep -qi narrowed '$STATE'/comments/*"
 
+# ── routes: visual/covers.json ─────────────────────────────────────────────
+# The scenes a narrowed check renders for the files the PR changes. A real repository: git does the matching.
+C="$TMP/covers-repo"
+git init -q "$C"
+cg() { git -C "$C" -c user.name=t -c user.email=t@t "$@"; }
+# put <file>: create or change it (its path as content, plus a line per change).
+put() { mkdir -p "$C/$(dirname -- "$1")"; printf '%s\n' "$1" >> "$C/$1"; }
+# shellcheck disable=SC2016 # a literal file name with shell characters
+for f in app.js ui/Settings.tsx ui/Old.tsx ui/Gone.tsx ui/dialogs/Hint.tsx 'ui/$(x).tsx' -dash.tsx; do put "$f"; done
+mkdir -p "$C/visual"
+echo '{"scenes":[
+  {"name":"home","path":"/"},
+  {"name":"settings","path":"/settings"},
+  {"name":"hint","path":"/hint"},
+  {"name":"first","path":"/1","serial":true},
+  {"name":"second","path":"/2","serial":true},
+  {"name":"third","path":"/3","serial":true},
+  {"name":"landing","path":"/l","tags":["presentation"]}]}' > "$C/visual/scenes.json"
+cg add -A; cg commit -qm base
+BASE=$(cg rev-parse HEAD)
+
+# covers <name> <covers.json or -> <changed file…>: a PR on BASE that changes those files, whose marker says "none".
+covers() {
+  fresh "covers-$1"
+  cg reset -q --hard "$BASE"
+  if [ "$2" != - ]; then printf '%s\n' "$2" > "$C/visual/covers.json"; fi
+  shift 2
+  local f
+  for f in "$@"; do put "$f"; done
+  cg add -A; cg commit -qm pr --allow-empty
+  echo '<!-- visual-expect: none -->' > "$STATE/pr_body"
+}
+# route [VAR=value…]: the routes step on the PR.
+route() {
+  : > "$STATE/out"; : > "$STATE/summary"
+  (cd "$C" && run MODE=routes BASE_SHA="$BASE" FORK=false SMOKE_ROUTES=home GITHUB_OUTPUT="$STATE/out" \
+    GITHUB_STEP_SUMMARY="$STATE/summary" "$@")
+}
+routed() { grep -qx 0 "$STATE/rc" && grep -qx -- "routes=$1" "$STATE/out"; }
+every() { grep -qx 0 "$STATE/rc" && ! grep -q . "$STATE/out" && grep -qF -- "Rendering all scenes: $1" "$STATE/stdout"; }
+printed() { grep -qF -- "$1" "$STATE/stdout"; }
+SETTINGS='{"settings":["ui/Settings.tsx"]}'
+
+covers listed "$SETTINGS" ui/Settings.tsx
+route
+check "covers: a listed file adds its scene to the smoke set" routed home,settings
+check "covers: the comment is told why" grep -qx "reason=the visual-expect of the PR + smoke + changed files" "$STATE/out"
+check "covers: and the log" printed "Narrowed to 2 scene(s) from the visual-expect of the PR + smoke + 1 scene(s) of changed files (settings): ROUTES=home,settings"
+
+covers unlisted "$SETTINGS" app.js
+route
+check "covers: an unlisted file, only the smoke set" routed home
+check "covers: nothing about changed files" grep -qx "reason=the visual-expect of the PR + smoke" "$STATE/out"
+
+covers nosmoke "$SETTINGS" ui/Settings.tsx
+route SMOKE_ROUTES=
+check "covers: none without a smoke set renders the covered scene" routed settings
+
+covers nothing "$SETTINGS" app.js
+route SMOKE_ROUTES=
+check "covers: none, no smoke set, nothing covered: every scene" every "the visual-expect of the PR expects no change"
+
+covers already "$SETTINGS" ui/Settings.tsx
+echo '<!-- visual-expect: settings -->' > "$STATE/pr_body"
+route
+check "covers: a scene already selected is not added twice" routed settings,home
+check "covers: nor reported" grep -qx "reason=the visual-expect of the PR + smoke" "$STATE/out"
+
+covers renamed '{"settings":["ui/Old.tsx"],"hint":["ui/Gone.tsx"]}'
+cg mv ui/Old.tsx ui/New.tsx; cg rm -q ui/Gone.tsx; cg commit -qm move
+route
+check "covers: a renamed or deleted file counts with its old path" routed home,settings,hint
+
+covers star '{"settings":["ui/*.tsx"],"hint":["**/Hint.tsx"]}' ui/dialogs/Hint.tsx
+route
+check "covers: * stays within a directory, **/ does not" routed home,hint
+
+covers trailing '{"settings":["ui/**"]}' ui/dialogs/Hint.tsx
+route
+check "covers: /** takes everything below" routed home,settings
+
+covers serial '{"third":["app.js"]}' app.js
+route
+check "covers: a serial scene brings the earlier serial ones" routed home,third,first,second
+check "covers: and says both" grep -qx "reason=the visual-expect of the PR + smoke + changed files + earlier serial scenes" "$STATE/out"
+check "covers: names both" printed "+ 1 scene(s) of changed files (third) + 2 earlier serial scene(s) (first, second):"
+
+covers absent - ui/Settings.tsx
+route
+check "covers: without the file, as before" routed home
+check "covers: the same reason" grep -qx "reason=the visual-expect of the PR + smoke" "$STATE/out"
+check "covers: the same log, nothing else" test "$(cat "$STATE/stdout")" = "visual-check-comment: Narrowed to 1 scene(s) from the visual-expect of the PR + smoke: ROUTES=home"
+
+for bad in '{' '' '[]' '{"settings":"ui/Settings.tsx"}' '{"settings":[1]}' '{} {}'; do
+  covers broken "$bad" ui/Settings.tsx
+  route
+  check "covers: '$bad' renders every scene" every "visual/covers.json is not a JSON object"
+done
+
+# Only says what to render: no harness change, even below a listed directory.
+covers harness "$SETTINGS" ui/Settings.tsx
+jq '. + {baseHarness: ["visual"]}' "$C/visual/scenes.json" > "$STATE/scenes.json"
+cp "$STATE/scenes.json" "$C/visual/scenes.json"; cg commit -qam harness-dir
+harness_base=$(cg rev-parse HEAD)
+echo '{"settings":["app.js"]}' > "$C/visual/covers.json"; put app.js; cg commit -qam covers-only
+route BASE_SHA="$harness_base"
+check "covers: changing the file is no harness change" routed home,settings
+
+covers unknown '{"nope":["app.js"],"landing":["app.js"],"a\nsettings":["app.js"],"settings":["app.js"]}' app.js
+route
+check "covers: an unknown scene is ignored, the rest works" routed home,settings
+check "covers: with a warning" printed "::warning::visual/covers.json: 'nope' is not a check scene"
+check "covers: a scene the check does not render is unknown" printed "'landing' is not a check scene"
+
+covers badpattern '{"hint":["","/etc/passwd","../app.js","ui/../app.js","app.js\nx"],"settings":["app.js"]}' app.js
+route
+check "covers: bad patterns are ignored, the rest works" routed home,settings
+check "covers: each with a warning" test "$(grep -c "::warning::visual/covers.json: pattern .* of 'hint' is empty, absolute or contains" "$STATE/stdout")" = 5
+
+# Hostile names and patterns: neither run, nor read as an option, nor printed raw.
+# shellcheck disable=SC2016 # literal
+covers hostile '{"settings":["$(touch pwned).tsx","`touch pwned`","--output=pwned","-dash.tsx; touch pwned",":(top)app.js"],"$(touch pwned)\n::error::x":["app.js"],"/abs\u001b":[]}' app.js
+route
+check "covers: hostile patterns match nothing" routed home
+check "covers: and run nothing" test ! -e "$C/pwned"
+# shellcheck disable=SC2016 # literal
+check "covers: hostile names are printed harmless" bash -c "! grep -q -F '\$(' '$STATE/stdout' && ! grep -q '^::error' '$STATE/stdout'"
+
+# shellcheck disable=SC2016 # literal
+covers literal '{"settings":["-dash.tsx"],"hint":["ui/$(x).tsx"]}' -dash.tsx 'ui/$(x).tsx'
+route
+check "covers: a leading dash or shell characters are part of the path" routed home,settings,hint
+
 echo "visual-check-comment: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
