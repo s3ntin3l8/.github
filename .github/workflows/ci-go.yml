@@ -23,6 +23,14 @@ on:
         required: false
         type: string
         default: ''
+      run-tests:
+        description: >-
+          Set to false to skip the test, coverage and coverage upload steps. Format,
+          vet, build and govulncheck still run. The caller decides this from its own
+          change detection (see README.md). No job or check name changes.
+        required: false
+        type: boolean
+        default: true
     secrets:
       CODECOV_TOKEN:
         required: false
@@ -119,6 +127,7 @@ jobs:
             exit 1
           fi
       - name: Test with coverage
+        if: ${{ inputs.run-tests }}
         # gotestsum runs `go test` and additionally writes a JUnit report for
         # Codecov Test Analytics. -coverpkg=./... forces per-package coverage so
         # the report reflects the full module, not just packages with tests.
@@ -129,7 +138,7 @@ jobs:
         # coverage-fail-under=0 disables the check (the default) so a brand-new
         # project doesn't fail out of the box. Bump the input in the caller
         # once the project has meaningful coverage to track.
-        if: ${{ inputs.coverage-fail-under != '0' }}
+        if: ${{ inputs.run-tests && inputs.coverage-fail-under != '0' }}
         shell: bash
         env:
           COVERAGE_FAIL_UNDER: ${{ inputs.coverage-fail-under }}
@@ -139,6 +148,7 @@ jobs:
           awk -v got="$pct" -v need="$COVERAGE_FAIL_UNDER" \
             'BEGIN { if (got+0 < need+0) { printf "::error::coverage %.2f%% below threshold %.2f%%\n", got, need; exit 1 } }'
       - name: Upload coverage to Codecov
+        if: ${{ inputs.run-tests }}
         continue-on-error: true  # reporting only; a Codecov outage must not fail CI
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
@@ -149,7 +159,7 @@ jobs:
       - name: Upload test results to Codecov (Test Analytics)
         # Upload even when tests FAIL — the point of Test Analytics — when the
         # gotestsum JUnit report exists.
-        if: ${{ !cancelled() && hashFiles('junit.xml') != '' }}
+        if: ${{ !cancelled() && inputs.run-tests && hashFiles('junit.xml') != '' }}
         continue-on-error: true  # reporting only; a Codecov outage must not fail CI
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:

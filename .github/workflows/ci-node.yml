@@ -212,6 +212,14 @@ on:
         required: false
         type: string
         default: ''
+      run-tests:
+        description: >-
+          Set to false to skip the test and coverage steps, and the shard jobs.
+          Lint, format, typecheck, secret detection and build still run.
+          The caller decides this from its own change detection (see README.md). No job or check name changes.
+        required: false
+        type: boolean
+        default: true
     secrets:
       CODECOV_TOKEN:
         required: false
@@ -227,7 +235,7 @@ jobs:
   # which the caller can just as well write out. `test-shard-matrix` wins
   # when both are set.
   shard-plan:
-    if: ${{ fromJSON(inputs.test-shards) > 1 && inputs.test-shard-matrix == '' }}
+    if: ${{ inputs.run-tests && fromJSON(inputs.test-shards) > 1 && inputs.test-shard-matrix == '' }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 2
     permissions:
@@ -445,7 +453,7 @@ jobs:
             npm run "$TYPECHECK_SCRIPT"
           fi
       - name: Test
-        if: ${{ env.SHARDED == 'false' }}
+        if: ${{ inputs.run-tests && env.SHARDED == 'false' }}
         env:
           TEST_SCRIPT: ${{ inputs.test-script }}
           TEST_POOL: ${{ inputs.test-pool }}
@@ -472,7 +480,7 @@ jobs:
         # `always()` so the outputs are still set when the test step above
         # fails — the coverage-upload step can then skip gracefully instead
         # of the workflow bailing on a missing-output reference.
-        if: ${{ always() && env.SHARDED == 'false' }}
+        if: ${{ always() && inputs.run-tests && env.SHARDED == 'false' }}
         id: probe
         run: |
           if [ -f coverage/coverage-summary.json ]; then
@@ -489,7 +497,7 @@ jobs:
         # coverage-fail-under=0 disables the check (the default) so a brand-new
         # project doesn't fail out of the box. Only runs when an istanbul
         # json-summary report exists (vitest v8 / jest / c8).
-        if: ${{ env.SHARDED == 'false' && inputs.coverage-fail-under != '0' && steps.probe.outputs.has_coverage == 'true' }}
+        if: ${{ inputs.run-tests && env.SHARDED == 'false' && inputs.coverage-fail-under != '0' && steps.probe.outputs.has_coverage == 'true' }}
         env:
           COVERAGE_FAIL_UNDER: ${{ inputs.coverage-fail-under }}
         run: |
@@ -498,7 +506,7 @@ jobs:
           awk -v got="$pct" -v need="$COVERAGE_FAIL_UNDER" \
             'BEGIN { if (got+0 < need+0) { printf "::error::coverage %.1f%% below threshold %s%%\n", got, need; exit 1 } }'
       - name: Enforce coverage threshold (missing report)
-        if: ${{ env.SHARDED == 'false' && inputs.coverage-fail-under != '0' && steps.probe.outputs.has_coverage == 'false' }}
+        if: ${{ inputs.run-tests && env.SHARDED == 'false' && inputs.coverage-fail-under != '0' && steps.probe.outputs.has_coverage == 'false' }}
         env:
           COVERAGE_FAIL_UNDER: ${{ inputs.coverage-fail-under }}
         run: |
@@ -508,7 +516,7 @@ jobs:
         # Upload if a coverage report was generated (istanbul json-summary writes
         # to coverage/). Not an error if absent — the project may not have
         # coverage configured.
-        if: ${{ env.SHARDED == 'false' && steps.probe.outputs.has_coverage == 'true' }}
+        if: ${{ inputs.run-tests && env.SHARDED == 'false' && steps.probe.outputs.has_coverage == 'true' }}
         continue-on-error: true  # reporting only; a Codecov outage must not fail CI
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
@@ -520,7 +528,7 @@ jobs:
         # Enabled when the test runner emits JUnit XML — configure it in your
         # project (vitest: --reporter=junit --outputFile=./test-results/junit.xml;
         # jest: jest-junit). Uploaded even on test failure (the point of Analytics).
-        if: ${{ env.SHARDED == 'false' && !cancelled() && steps.probe.outputs.has_junit == 'true' }}
+        if: ${{ inputs.run-tests && env.SHARDED == 'false' && !cancelled() && steps.probe.outputs.has_junit == 'true' }}
         continue-on-error: true  # reporting only; a Codecov outage must not fail CI
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
@@ -561,7 +569,7 @@ jobs:
   # turns it into a red required check.
   test-shard:
     needs: shard-plan
-    if: ${{ !cancelled() && fromJSON(inputs.test-shards) > 1 && (needs.shard-plan.result == 'success' || inputs.test-shard-matrix != '') }}
+    if: ${{ !cancelled() && inputs.run-tests && fromJSON(inputs.test-shards) > 1 && (needs.shard-plan.result == 'success' || inputs.test-shard-matrix != '') }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
     permissions:
@@ -692,7 +700,7 @@ jobs:
   # shard sees the whole codebase).
   test-merge:
     needs: test-shard
-    if: ${{ always() && fromJSON(inputs.test-shards) > 1 }}
+    if: ${{ always() && inputs.run-tests && fromJSON(inputs.test-shards) > 1 }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 5
     permissions:
