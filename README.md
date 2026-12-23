@@ -62,6 +62,32 @@ gofmt, `go vet`, `go build`, tests via `gotestsum` (race + coverage + JUnit), Co
 - **Pre-build hook:** if a `.github/ci-prebuild.sh` exists in the repo, it runs before build (e.g. to stub `//go:embed` assets). Keep that logic in the script — there is no command-string input.
 - **Expects:** a `go.mod` at the repo root (or override `go-version-file`).
 
+### Release pull requests
+`ci-python`, `ci-node`, `ci-go`, `ci-tauri` and `visual-check` recognise a release-please pull request and skip what it does not need. Callers change nothing. Such a pull request only changes a version, a changelog and a lockfile, and the code in it was already tested by the push to the default branch.
+
+| Workflow | Skipped on a release pull request |
+|----------|-----------------------------------|
+| `ci-python`, `ci-go` | the test, coverage and coverage upload steps |
+| `ci-node` | the same steps, and the `shard-plan`, `test-shard` and `test-merge` jobs |
+| `ci-tauri` | the test and coverage steps of `lint-and-test`; the `build` job still runs |
+| `visual-check` | the whole check, including `publish`, `deploy` and `health` |
+
+In the `ci-*` workflows, lint, format, typecheck, build, secret detection and vulnerability scans still run, and required checks still report.
+
+**Merge a release only when the default branch's latest CI run is green**, because that run is what tested the code. The same goes for a commit added by hand to a release branch: its tests first run after the merge.
+
+A release pull request is one that meets all four parts of this condition, so a person's pull request from a branch named `release-please--x` runs everything. To skip your own jobs on it too, negate the condition in their `if:`:
+
+```yaml
+if: >-
+  ${{ !(github.event_name == 'pull_request' &&
+  github.event.pull_request.user.login == 'github-actions[bot]' &&
+  github.event.pull_request.head.repo.full_name == github.repository &&
+  startsWith(github.head_ref, 'release-please--')) }}
+```
+
+Don't put it on a job that calls one of these workflows: see the next section for why.
+
 ### Skipping the tests of an untouched workspace
 
 `ci-python`, `ci-node` and `ci-go` take **`run-tests`** (default `true`). The caller sets it from its own change detection. Don't put an `if:` for this on the calling job instead: the called jobs then never report, and a required check such as `test-node / test-merge` stays "Expected" and blocks the merge. A job or step that the reusable workflow skips itself satisfies a required check.
