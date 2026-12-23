@@ -1,0 +1,103 @@
+name: Verify Release Assets
+
+# Makes a release with missing files loud: fails the run and opens an issue, and
+# closes that issue once a later run finds everything. Call it after the publish
+# job with `if: ${{ !cancelled() && ... }}`, so it also runs when a build or the
+# upload failed or was skipped.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag to check, e.g. v1.2.3."
+        required: true
+        type: string
+      expected-assets:
+        description: >-
+          Newline-separated file names that must be on the release. Each line is a
+          bash glob (e.g. `app-*-linux.tar.gz`) and needs at least one match.
+        required: true
+        type: string
+      recovery-hint:
+        description: "Markdown added to the issue: how to rebuild the missing files."
+        required: false
+        type: string
+        default: ''
+      runner:
+        description: "Runner label. Defaults to GitHub-hosted."
+        required: false
+        type: string
+        default: 'ubuntu-latest'
+
+jobs:
+  verify:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    # Two runs for one tag would both find no issue and open one each.
+    concurrency:
+      group: verify-release-assets-${{ inputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Compare the release's assets with the expected list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          EXPECTED: ${{ inputs.expected-assets }}
+          HINT: ${{ inputs.recovery-hint }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAG}" ] || [ -z "${EXPECTED//[[:space:]]/}" ]; then
+            echo "::error::Both 'tag' and 'expected-assets' must be non-empty."
+            exit 1
+          fi
+
+          # A failed lookup stops here (set -e) without touching issues: an API
+          # error must not be reported as every file missing. Half-uploaded assets
+          # do not count.
+          names=$(gh release view "$TAG" --json assets --jq '.assets[] | select(.state == "uploaded") | .name')
+
+          missing=()
+          while IFS= read -r pattern; do
+            pattern="${pattern//[[:space:]]/}"
+            [ -n "$pattern" ] || continue
+            found=false
+            while IFS= read -r name; do
+              # shellcheck disable=SC2053  # unquoted on purpose: the line is a glob
+              if [[ -n "$name" && $name == $pattern ]]; then found=true; break; fi
+            done <<<"$names"
+            "$found" || missing+=("$pattern")
+          done <<<"$EXPECTED"
+
+          title="fix(release): $TAG is missing release assets"
+          issue=$(gh issue list --state open --author 'github-actions[bot]' --limit 100 --json number,title \
+            | jq -r --arg t "$title" 'map(select(.title == $t)) | .[0].number // empty')
+
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "All expected assets are on $TAG."
+            if [ -n "$issue" ]; then
+              gh issue close "$issue" --comment "All expected assets are now on $TAG ($RUN_URL)."
+            fi
+            exit 0
+          fi
+
+          body=$(mktemp)
+          # shellcheck disable=SC2016  # the backticks are literal Markdown
+          {
+            printf 'Release `%s` is missing %d expected file(s):\n\n' "$TAG" "${#missing[@]}"
+            printf -- '- `%s`\n' "${missing[@]}"
+            printf '\nRun: %s\n' "$RUN_URL"
+            if [ -n "$HINT" ]; then printf '\n%s\n' "$HINT"; fi
+          } >"$body"
+          if [ -n "$issue" ]; then
+            gh issue edit "$issue" --body-file "$body"
+          else
+            gh issue create --title "$title" --body-file "$body"
+          fi
+          cat "$body" >>"$GITHUB_STEP_SUMMARY"
+          echo "::error::Release $TAG is missing: ${missing[*]}"
+          exit 1

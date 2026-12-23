@@ -87,6 +87,10 @@ jobs:
       - name: Run the actions-cache prune harness
         run: PATH="$RUNNER_TEMP/venv/bin:$PATH" bash scripts/test-actions-cache-prune.sh
 
+      # verify-release-assets opens and closes issues in its consumers: run it against a fake gh.
+      - name: Run the release-asset verification harness
+        run: PATH="$RUNNER_TEMP/venv/bin:$PATH" bash scripts/test-verify-release-assets.sh
+
       - name: Parse the composite actions
         # actionlint checks workflows, not action.yml: a manifest that is not valid YAML only fails in a caller's run.
         run: |
