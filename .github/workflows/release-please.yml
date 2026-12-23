@@ -146,7 +146,9 @@ jobs:
             tag=""
             tag_sha=""
             for candidate in "v$version" "$version"; do
-              candidate_sha=$(gh api "repos/$GH_REPO/git/refs/tags/$candidate" --jq '.object.sha' 2>/dev/null || true)
+              # On a 404, gh prints the error body to stdout, so discard the output on
+              # failure. git/ref (singular) matches the exact tag name, not a prefix.
+              candidate_sha=$(gh api "repos/$GH_REPO/git/ref/tags/$candidate" --jq '.object.sha' 2>/dev/null) || candidate_sha=""
               if [ -n "$candidate_sha" ]; then
                 tag="$candidate"
                 tag_sha="$candidate_sha"
@@ -155,7 +157,7 @@ jobs:
             done
 
             if [ -z "$tag_sha" ]; then
-              echo "::error::Release PR #$number ($version) merged at $merge_sha, but no matching release/tag exists yet. If $merge_sha is no longer this branch's HEAD, GITHUB_TOKEN cannot create it (see this workflow's own skip-github-release comment) -- every run will keep failing here until an operator runs:  gh release create $version --target $merge_sha --generate-notes   Once that release exists, this step self-heals the label on the next push."
+              echo "::error::Release PR #$number ($version) merged at $merge_sha, but no matching release/tag exists yet. If $merge_sha is no longer this branch's HEAD, GITHUB_TOKEN cannot create it (see this workflow's own skip-github-release comment) -- every run will keep failing here until an operator runs (drop the v if this repo tags without it):  gh release create v$version --target $merge_sha --generate-notes   Once that release exists, this step self-heals the label on the next push."
               continue
             fi
 
