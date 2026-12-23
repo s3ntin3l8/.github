@@ -182,7 +182,31 @@ Multi-arch builds (amd64/arm64), GHCR push, and Cosign signing.
 ### [CodeQL](.github/workflows/codeql.yml)
 Advanced semantic security scanning. Code scanning is free on public repos; private repos need GitHub Advanced Security.
 - **Caller permissions (required):** `actions: read`, `contents: read`, `security-events: write`.
-- **Inputs:** `languages` — comma-separated (`"python, javascript-typescript"`), a JSON array, or the legacy pre-quoted form.
+- **Inputs:** `languages` — comma-separated (`"python, javascript-typescript"`), a JSON array, or the legacy pre-quoted form. `queries` — query suites, default `security-extended,security-and-quality`. `config-file` — path to a [CodeQL configuration file](https://docs.github.com/en/code-security/reference/code-scanning/workflow-configuration-options#custom-configuration-files) in your repository (default empty, no file).
+- **Leaving files out (`config-file`):** `paths-ignore` can only be set in a configuration file. It shortens the analysis, but **alerts in the ignored files are no longer reported** (existing ones are closed by the next analysis of the default branch). It works for languages analyzed without a build (JavaScript/TypeScript, Python, Ruby, Actions, Rust), not for those this workflow autobuilds (Go, C/C++, C#, Java/Kotlin, Swift). The `queries` input replaces any `queries` list in the file; its `paths-ignore` still applies. For example, to skip tests:
+
+```yaml
+# .github/codeql/codeql-config.yml
+paths-ignore:
+  - '**/*.test.ts'
+  - '**/*.spec.ts'
+  - '**/__tests__'
+  - 'tests'
+```
+
+```yaml
+jobs:
+  codeql:
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: s3ntin3l8/.github/.github/workflows/codeql.yml@main
+    with:
+      languages: javascript-typescript
+      config-file: ./.github/codeql/codeql-config.yml
+```
+
 - **Concurrency:** built in, no caller change needed. A new push to a pull request cancels the running analysis of the same pull request (per `languages` value); push and scheduled runs are never cancelled. A caller that adds its own `concurrency` block must not use the same group name (`codeql-<repo>-<languages>-<pr number or run id>`), or the called run would cancel its own caller.
 
 ### [Release-Please](.github/workflows/release-please.yml)

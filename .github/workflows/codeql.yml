@@ -21,6 +21,16 @@ on:
         required: false
         type: string
         default: security-extended,security-and-quality
+      config-file:
+        description: >-
+          Path to a CodeQL configuration file in the caller's repository, e.g.
+          "./.github/codeql/codeql-config.yml" (passed straight to
+          codeql-action/init). Mainly for "paths-ignore": alerts in ignored
+          files are no longer reported. The "queries" input replaces any
+          "queries" list in the file. Empty (the default) means no file.
+        required: false
+        type: string
+        default: ''
 
 # A new push to a pull request cancels the analysis of its previous commit.
 # Every other run (push, schedule) gets its own group through `run_id`, so it is
@@ -83,6 +93,7 @@ jobs:
       with:
         languages: ${{ matrix.language }}
         queries: ${{ inputs.queries }}
+        config-file: ${{ inputs.config-file }}
         # `none` only for the languages listed here (no build step needed, or none
         # possible). Everything else keeps `autobuild`, exactly what the standalone
         # step did before, even where upstream also supports `none` (c-cpp, csharp,
