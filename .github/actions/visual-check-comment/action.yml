@@ -29,7 +29,7 @@ inputs:
     required: false
     default: ''
   parent-sha:
-    description: "drift: the parent commit the pushed commit was checked against."
+    description: "drift: the earlier commit the pushed commit was checked against; the PRs merged after it are judged."
     required: false
     default: ''
   pages-url:
@@ -49,7 +49,7 @@ outputs:
     description: "routes: where a narrowed `routes` came from."
     value: ${{ steps.comment.outputs.reason }}
   drift:
-    description: "drift: `true` when a scene changed that the merged PR neither showed nor declared."
+    description: "drift: `true` when a scene changed that no merged PR since `parent-sha` showed or declared."
     value: ${{ steps.comment.outputs.drift }}
   scenes:
     description: "drift: those scenes, comma-separated."

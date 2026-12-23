@@ -78,6 +78,37 @@ routes_sh = (pathlib.Path(sys.argv[1]).parents[1] / "actions/visual-check-commen
 if f"paths=({want})" not in routes_sh:
     sys.exit(f"FAIL: routes.sh and the cache key disagree on the harness paths ({want})")
 open(sys.argv[2] + "/check.sh", "w").write(check["run"])
+# The last rendered commit: restored before the cache key step, recorded only after the render was filed and saved.
+named = {s.get("name"): s for s in steps}
+tip_restore = named["Restore the last rendered commit"]
+tip_note = named["Note the rendered commit"]
+tip_save = named["Record the last rendered commit"]
+order = [steps.index(s) for s in (tip_restore, key, check, save,
+                                  next(s for s in steps if s.get("id") == "drift"), tip_note, tip_save)]
+if order != sorted(order):
+    sys.exit("FAIL: the recorded commit is restored before the key step, and written after the save and drift steps")
+tip_key = "visual-kit-tip-${{ github.run_id }}-${{ github.run_attempt }}"
+if not tip_restore["uses"].startswith("actions/cache/restore@") or not tip_save["uses"].startswith("actions/cache/save@"):
+    sys.exit("FAIL: the recorded commit uses restore-only and save-only cache actions")
+if tip_restore["with"] != {**tip_save["with"], "restore-keys": "visual-kit-tip-"} or tip_save["with"]["key"] != tip_key:
+    sys.exit("FAIL: restore and save of the recorded commit must share path and per-run key")
+if key["env"]["TIP_FILE"] != tip_save["with"]["path"] + "/sha":
+    sys.exit("FAIL: the key step must read the file the record step saves")
+for drift, cached, saved in itertools.product(("0", "1"), ("", "true"), ("success", "skipped", "failure")):
+    values = {"cancelled()": False, "env.DRIFT": drift, "steps.check.outputs.head-cached": cached}
+    saves = runs(save["if"], values)
+    outcome = saved if saves else "skipped"
+    noted = runs(tip_note["if"], {**values, "steps.save.outcome": outcome})
+    if noted != (drift == "1" and cached == "true" and saved == "success"):
+        sys.exit(f"FAIL: noting the rendered commit for DRIFT={drift} head-cached={cached!r} save={outcome}: {noted}")
+    if runs(tip_save["if"], {"cancelled()": False, "steps.tip.outcome": "success" if noted else "skipped"}) != noted:
+        sys.exit("FAIL: the record step must follow the note step")
+open(sys.argv[2] + "/tip.sh", "w").write(tip_note["run"])
+group = yaml.safe_load(open(sys.argv[1]))["concurrency"]
+if "github.sha" in group["group"] or "github.event_name == 'push' && '-push'" not in group["group"]:
+    sys.exit("FAIL: all pushes to one branch must share a concurrency group, apart from other events")
+if group["cancel-in-progress"] != "${{ github.event_name != 'push' }}":
+    sys.exit("FAIL: a running push check is never cancelled, a pull request's is")
 verdict = next(s for s in jobs["drift"]["steps"] if s.get("name") == "Drift verdict")
 open(sys.argv[2] + "/verdict.sh", "w").write(verdict["run"])
 PY
@@ -169,7 +200,7 @@ key() {
   export STATE="$TMP/key-$1"; shift
   mkdir -p "$STATE"; : > "$STATE/out"
   g update-ref refs/remotes/origin/main HEAD
-  (cd "$K" && env DRIFT=1 BEFORE= BASE_REF=main GITHUB_OUTPUT="$STATE/out" "$@" \
+  (cd "$K" && env DRIFT=1 BEFORE= BASE_REF=main TIP_FILE="$STATE/tip" GITHUB_OUTPUT="$STATE/out" "$@" \
     bash --noprofile --norc -eo pipefail "$TMP/key.sh" > "$STATE/stdout" 2>&1)
   echo $? > "$STATE/rc"
 }
@@ -199,6 +230,37 @@ key push BEFORE="$before"
 check "key: a multi-commit push is compared with where it started" out "harness-changed=true"
 key pr DRIFT=0
 check "key: no drift, nothing to compare" noout harness-changed
+
+# The last rendered commit. A, B, C merged in a row: B's run was dropped, so C is compared with A, not with B.
+based_on() { keys_ok && grep -qx -- "base=$1" "$STATE/out" && grep -q -- "^key=visual-kit-base-$1-" "$STATE/out"; }
+g reset -q --hard HEAD
+a=$(g rev-parse HEAD)
+commit package-lock.json four
+b=$(g rev-parse HEAD)
+commit app.js four
+printf '%s\n' "$a" > "$TMP/tip"
+key recorded BEFORE="$b" TIP_FILE="$TMP/tip"
+check "key: compared with the recorded commit" based_on "$a"
+check "key: harness-changed follows from it" out "harness-changed=true"
+key unrecorded BEFORE="$b"
+check "key: no recorded commit falls back to before" based_on "$b"
+check "key: and so does harness-changed" out "harness-changed=false"
+side=$(g commit-tree -p "$a" -m side "$a^{tree}")
+for bad in "$side" 0123456789012345678901234567890123456789 "$(g rev-parse HEAD)" 'HEAD~2' "$a; touch $TMP/pwned" ''; do
+  printf '%s\n' "$bad" > "$TMP/tip"
+  key unusable BEFORE="$b" TIP_FILE="$TMP/tip"
+  check "key: a recorded '$bad' falls back to before" based_on "$b"
+done
+check "key: the recorded value is never run" test ! -e "$TMP/pwned"
+# A re-run of an older commit: the recorded one is newer, so not an ancestor.
+tip=$(g rev-parse HEAD)
+g checkout -q "$b"
+printf '%s\n' "$tip" > "$TMP/tip"
+key rerun BEFORE="$a" TIP_FILE="$TMP/tip"
+check "key: a re-run of an older commit falls back to before" based_on "$a"
+# What the note step writes is what the key step reads.
+(cd "$K" && RUNNER_TEMP="$TMP/noted" bash -eo pipefail "$TMP/tip.sh")
+check "tip: the rendered commit is written" grep -qx "$b" "$TMP/noted/visual-kit-tip/sha"
 
 # ── narrow-prs: the routes step (comment.sh MODE=routes), then the check step with what it wrote ────────────
 cat > "$TMP/bin/gh" <<'GH'

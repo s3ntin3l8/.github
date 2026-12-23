@@ -11,10 +11,11 @@
 #                scenes this check saw change (`<!-- visual-kit:changed: a, b -->`), for the drift check after merge.
 #   MODE=gallery after the report was published to GitHub Pages (PAGES_URL): put a link to it and small base / head /
 #                diff images of the changed shots into the sticky comment, replacing an earlier gallery.
-#   MODE=drift   on a push to the default branch, after the commit was checked against its parent: the scenes that
-#                changed and that the merged PR neither showed in its own check (that record) nor declared in its
-#                `visual-expect` are drift (another PR landed in between, or the change never went through a check).
-#                Comments on the merged PR, writes the job summary and sets the `drift` output; a commit that
+#   MODE=drift   on a push to the default branch, after the commit was checked against an earlier one (PARENT_SHA, "the
+#                parent" below): the PRs merged in the first-parent commits since then are looked up, and the scenes that
+#                changed and that none of them showed in its own check (that record) or declared in its `visual-expect`
+#                are drift (another PR landed in between, or the change never went through a check).
+#                Comments on the newest of those PRs, writes the job summary and sets the `drift` output; a commit that
 #                changes the renderer (DOCKERFILE) is reported, not judged.
 #                A scene reported `new` that the parent's visual/scenes.json already had failed to render on the parent:
 #                it is named as not judged (base capture failed), not drift. A scene the parent lacked stays `new`.
@@ -25,7 +26,7 @@
 #   MODE, REPO, PR, GH_TOKEN, RUN_URL, HEAD_SHA, REPORT_PATH, PR_BODY, BASE_SHA
 #   report of a narrowed check: NARROWED (why it was narrowed), DRIFT_COVERS (`true` when the caller runs drift-check)
 #   routes: BASE_SHA, SMOKE_ROUTES, FORK
-#   drift: COMMIT_SHA, PARENT_SHA, DOCKERFILE (PR and PR_BODY are looked up from the commit)
+#   drift: COMMIT_SHA, PARENT_SHA, DOCKERFILE (PR and PR_BODY are looked up from the commits)
 #   gallery: PAGES_URL (the published report, ending in /), RUN_ID (keeps GitHub's image proxy from showing old images)
 #   tests: NOW (fixed timestamp)
 set -uo pipefail
@@ -263,8 +264,19 @@ drift() {
     judged false
     return 0
   fi
-  PR=$(gh api "repos/$REPO/commits/$COMMIT_SHA/pulls" --jq '[.[] | select(.merged_at != null)][0].number // empty' 2>/dev/null) || PR=""
-  if [ -n "$PR" ] && [[ "$PR" =~ ^[0-9]+$ ]]; then
+  # Every PR merged since PARENT_SHA, newest first: a push whose run was dropped left its change to this one.
+  local range="" sha number prs=() unjudged="" whose="its" by="" others=""
+  if [ -n "${PARENT_SHA:-}" ]; then range=$(git rev-list --first-parent "$PARENT_SHA..$COMMIT_SHA" 2>/dev/null) || range=""; fi
+  [ -n "$range" ] || range=$COMMIT_SHA
+  for sha in $range; do
+    number=$(gh api "repos/$REPO/commits/$sha/pulls" --jq '[.[] | select(.merged_at != null)][0].number // empty' 2>/dev/null) || number=""
+    [[ "$number" =~ ^[0-9]+$ ]] || continue
+    [[ " ${prs[*]} " == *" $number "* ]] || prs+=("$number")
+  done
+  # A PR that cannot be judged leaves the range unjudged. An unreadable comment returns at once (no verdict, the
+  # drift job fails), so a fork or an old record found first must not hide it.
+  for PR in "${prs[@]}"; do
+    if [ "${#prs[@]}" -gt 1 ]; then whose="#$PR's"; fi
     # What the PR's own check showed its reviewer: the record in its sticky comment.
     id=$(sticky)
     if [ -n "$id" ]; then
@@ -273,30 +285,39 @@ drift() {
         return 0
       fi
       if record=$(printf '%s\n' "$comment" | grep -o -m1 -E "${RECORD}[^>]*-->"); then
-        declared=$(names_of "$record"); sources+=("its visual check")
+        declared=$(printf '%s\n%s\n' "$declared" "$(names_of "$record")"); sources+=("$whose visual check")
       else
         # Checked before checks recorded what they saw: its reviewer saw a report this run cannot read back.
-        note "\`$short\` (#$PR): its visual check predates the record of changed scenes, so drift is not judged for it. Changed: $(printf '%s\n' "$changed" | paste -sd, - | sed 's/,/, /g')."
-        judged false
-        return 0
+        unjudged=${unjudged:-"\`$short\` (#$PR): its visual check predates the record of changed scenes, so drift is not judged for it. Changed: $(printf '%s\n' "$changed" | paste -sd, - | sed 's/,/, /g')."}
+        continue
       fi
     elif [ "$(gh pr view "$PR" --repo "$REPO" --json isCrossRepository --jq .isCrossRepository 2>/dev/null)" = true ]; then
       # A fork's check never comments, so there is no record to read.
-      note "\`$short\` (#$PR) came from a fork, whose check posts no record: drift is not judged for it."
-      judged false
-      return 0
+      unjudged=${unjudged:-"\`$short\` (#$PR) came from a fork, whose check posts no record: drift is not judged for it."}
+      continue
     fi
     # What the PR declared (its body, else the issues it closes).
     # shellcheck disable=SC2034 # read by expected_marker (expect.sh)
     PR_BODY=$(gh pr view "$PR" --repo "$REPO" --json body --jq .body 2>/dev/null) || PR_BODY=""
     found=$(expected_marker)
     if [ -n "$found" ]; then
-      declared=$(printf '%s\n%s\n' "$declared" "$(names_of "${found#*$'\t'}")" | sed '/^$/d' | sort -u); sources+=("its visual-expect (${found%%$'\t'*})")
+      declared=$(printf '%s\n%s\n' "$declared" "$(names_of "${found#*$'\t'}")"); sources+=("$whose visual-expect (${found%%$'\t'*})")
     fi
+  done
+  if [ -n "$unjudged" ]; then
+    note "$unjudged"
+    judged false
+    return 0
+  fi
+  # The newest merged PR gets the comment.
+  PR=${prs[0]:-}
+  if [ -n "$PR" ]; then
+    by=$(printf '#%s\n' "${prs[@]}" | paste -sd, - | sed 's/,/, /g')
+    if [ "${#prs[@]}" -gt 1 ]; then others=$(printf '#%s\n' "${prs[@]:1}" | paste -sd, - | sed 's/,/, /g'); fi
   fi
   unexpected=$(comm -23 <(printf '%s\n' "$changed" | sed '/^$/d' | sort -u) <(printf '%s\n' "$declared" | sed '/^$/d' | sort -u))
   if [ -z "$unexpected" ]; then
-    note "\`$short\`: every changed scene was shown or declared by #$PR. No drift."
+    note "\`$short\`: every changed scene was shown or declared by $by. No drift."
     judged false
     return 0
   fi
@@ -309,7 +330,9 @@ drift() {
   if [ -n "$PR" ]; then
     local against="nothing: no visual check ran on it and it declared no visual-expect"
     if [ "${#sources[@]}" -gt 0 ]; then against=$(printf '%s\n' "${sources[@]}" | paste -sd'|' - | sed 's/|/ and /g'); fi
-    body="$DRIFT_MARK"$'\n'"### ⚠️ Visual drift on \`main\` after this merge"$'\n\n'"Checked against \`${PARENT_SHA:0:7}\`, \`$short\` changes $list, which this PR did not show or declare (compared with $against)."$'\n\n'"Usually another PR landed between this PR's last visual check and its merge and the two interact, or the change went in without a check. Look at the [report]($RUN_URL) (the \`visual-check-report\` artifact) and fix it, or say here why it is intended."
+    local finding="\`$short\` changes $list, which this PR did not show or declare"
+    if [ -n "$others" ]; then finding="the merges up to \`$short\` change $list, which none of the pull requests merged since then showed or declared: this one and $others"; fi
+    body="$DRIFT_MARK"$'\n'"### ⚠️ Visual drift on \`main\` after this merge"$'\n\n'"Checked against \`${PARENT_SHA:0:7}\`, $finding (compared with $against)."$'\n\n'"Usually another PR landed between this PR's last visual check and its merge and the two interact, or the change went in without a check. Look at the [report]($RUN_URL) (the \`visual-check-report\` artifact) and fix it, or say here why it is intended."
     [ -z "$detail" ] || body="$body"$'\n\n'"$detail"
     if [ -n "$UNREAD" ]; then body="$body"$'\n\n'"$(unread_line)"; fi
     id=$(drift_comment)
@@ -319,7 +342,9 @@ drift() {
       gh api "repos/$REPO/issues/$PR/comments" -f body="$body" --silent || say "could not comment on #$PR"
     fi
   else
-    body="### ⚠️ Visual drift on \`main\`"$'\n\n'"\`$short\` changes $list and came from no merged pull request, so nothing declared it."
+    local finding="\`$short\` changes $list and came from no merged pull request"
+    if [ "$(printf '%s\n' "$range" | wc -l)" -gt 1 ]; then finding="The commits after \`${PARENT_SHA:0:7}\` up to \`$short\` change $list and came from no merged pull request"; fi
+    body="### ⚠️ Visual drift on \`main\`"$'\n\n'"$finding, so nothing declared it."
     [ -z "$detail" ] || body="$body"$'\n\n'"$detail"
   fi
   printf '%s\n' "$body" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"

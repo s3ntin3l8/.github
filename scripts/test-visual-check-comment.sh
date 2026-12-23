@@ -33,6 +33,9 @@ case "$joined" in
       [ -e "$f" ] || continue
       name=$(basename "$f"); id=${name%%.*}; author=${name#*.}
       mark="<!-- visual-kit:check -->"; case "$joined" in *"visual-kit:drift"*) mark="<!-- visual-kit:drift -->" ;; esac
+      # $STATE/on-<id>: the PR a comment is on; without it, any.
+      issue=$(printf '%s' "$joined" | sed -n 's|.*/issues/\([0-9]*\)/comments .*|\1|p')
+      [ ! -e "$STATE/on-$id" ] || [ "$(cat "$STATE/on-$id")" = "$issue" ] || continue
       [ "$author" = "github-actions[bot]" ] && head -n1 "$f" | grep -q -F -- "$mark" && echo "$id"
     done ;;
   "api repos/"*"/issues/comments/"*" --jq .body")
@@ -43,10 +46,14 @@ case "$joined" in
     f=$(ls "$STATE"/comments/"$id".*); val body > "$f"; log "edit $id" ;;
   "api repos/"*"/issues/"*"/comments -f body="*)
     id=$((500 + $(find "$STATE/comments" -type f | wc -l)))
-    val body > "$STATE/comments/$id.github-actions[bot]"; log "create $id" ;;
-  "api repos/"*"/commits/"*"/pulls"*) cat "$STATE/commit_pr" 2>/dev/null ;;
-  "pr view "*"--json isCrossRepository"*) cat "$STATE/fork" 2>/dev/null || echo false ;;
-  "pr view "*"--json body"*) [ -e "$STATE/pr_body" ] && cat "$STATE/pr_body" || exit 1 ;;
+    val body > "$STATE/comments/$id.github-actions[bot]"; log "create $id"
+    printf '%s' "$joined" | sed -n 's|^api repos/[^ ]*/issues/\([0-9]*\)/comments .*|\1|p' | head -n1 > "$STATE/on-$id" ;;
+  "api repos/"*"/commits/"*"/pulls"*)
+    # $STATE/commit_pr-<sha> per commit, else commit_pr for every one.
+    sha=$(printf '%s' "$joined" | sed -n 's|.*/commits/\([0-9a-f]*\)/pulls.*|\1|p')
+    cat "$STATE/commit_pr-$sha" 2>/dev/null || cat "$STATE/commit_pr" 2>/dev/null ;;
+  "pr view "*"--json isCrossRepository"*) cat "$STATE/fork-$3" 2>/dev/null || cat "$STATE/fork" 2>/dev/null || echo false ;;
+  "pr view "*"--json body"*) cat "$STATE/pr_body-$3" 2>/dev/null || cat "$STATE/pr_body" 2>/dev/null || exit 1 ;;
   "pr view "*"--json closingIssuesReferences"*) [ -e "$STATE/closes-denied" ] && exit 1; cat "$STATE/closes" 2>/dev/null ;;
   "issue view "*"--json body"*)
     n=$(printf '%s' "$joined" | sed -n 's/^issue view \([0-9]*\) .*/\1/p'); cat "$STATE/issue-$n" 2>/dev/null || exit 1 ;;
@@ -444,6 +451,75 @@ drift
 check "drift: no report, not judged" bash -c "! grep -q judged '$STATE/out'"
 check "drift: and says it could not judge" said "could not be judged"
 
+# A push whose parent's run was dropped: every PR merged since the compared commit counts. A (rendered), then PR 5
+# (dropped), then PR 7.
+RANGE_REPO="$TMP/range-repo"
+git init -q "$RANGE_REPO"
+rg() { git -C "$RANGE_REPO" -c user.name=t -c user.email=t@t "$@"; }
+for n in a b c; do rg commit -q --allow-empty -m "$n"; done
+RC=$(rg rev-parse HEAD); RB=$(rg rev-parse HEAD~1); RA=$(rg rev-parse HEAD~2)
+range_drift() { (cd "$RANGE_REPO" && drift PARENT_SHA="$RA" COMMIT_SHA="$RC"); }
+# range <name>: the changed scene is `jobs`; #7's check saw `cards`, #5's saw nothing.
+range() {
+  fresh "range-$1"
+  summary_json '{"entries":[{"file":"jobs.desktop.dark.png","scene":"jobs","result":"changed"}]}'
+  echo 5 > "$STATE/commit_pr-$RB"; echo 7 > "$STATE/commit_pr-$RC"
+  for pr in "5 none 312" "7 cards 310"; do
+    read -r number seen id <<<"$pr"
+    printf '<!-- visual-kit:check -->\n## Visual check\n<!-- visual-kit:changed: %s -->\n' "$seen" > "$STATE/comments/$id.github-actions[bot]"
+    echo "$number" > "$STATE/on-$id"
+    echo "No marker." > "$STATE/pr_body-$number"
+  done
+}
+drift_on() { local f; f=$(grep -l 'Visual drift' "$STATE"/comments/*) && f=$(basename "$f"); [ "$(cat "$STATE/on-${f%%.*}")" = "$1" ]; }
+drift_says() { grep -h -F -- "$1" "$STATE"/comments/* >/dev/null; }
+
+range declared
+echo '<!-- visual-expect: jobs -->' > "$STATE/pr_body-5"
+range_drift
+check "drift range: a scene the dropped PR declared is not drift" out "drift=false"
+check "drift range: and the summary names both" said "shown or declared by #7, #5. No drift."
+
+range shown
+printf '<!-- visual-kit:check -->\n<!-- visual-kit:changed: jobs -->\n' > "$STATE/comments/312.github-actions[bot]"
+range_drift
+check "drift range: a scene the dropped PR's check showed is not drift" out "drift=false"
+
+range neither
+range_drift
+check "drift range: a scene neither PR showed or declared is drift" out "drift=true"
+check "drift range: the comment is on the newest PR" drift_on 7
+check "drift range: and names the other" drift_says "this one and #5 (compared with #7's visual check and #5's visual check)"
+check "drift range: in the job summary too" said "this one and #5"
+
+range fork
+rm "$STATE/comments/312.github-actions[bot]"; echo true > "$STATE/fork-5"
+range_drift
+check "drift range: a fork PR in the range is not judged" out "drift=false"
+check "drift range: and is named" said "(#5) came from a fork"
+
+range legacy
+printf '<!-- visual-kit:check -->\nNo record.\n' > "$STATE/comments/312.github-actions[bot]"
+range_drift
+check "drift range: a PR without a record leaves the range unjudged" out "drift=false"
+check "drift range: and is named" said "(#5): its visual check predates the record"
+check "drift range: nothing is posted" bash -c "! grep -q create '$STATE/log'"
+
+range unreadable
+rm "$STATE/comments/310.github-actions[bot]"; echo true > "$STATE/fork-7"; touch "$STATE/read-denied"
+range_drift
+check "drift range: an unreadable comment behind a fork still gives no verdict" bash -c "! grep -q judged '$STATE/out'"
+check "drift range: and names its PR" said "(#5): its visual check comment could not be read"
+
+range one-pr
+echo 7 > "$STATE/commit_pr-$RB"
+range_drift
+check "drift range: two commits of one PR read as one PR" drift_says "which this PR did not show or declare (compared with its visual check)"
+
+range no-pr
+rm "$STATE/commit_pr-$RB" "$STATE/commit_pr-$RC"
+range_drift
+check "drift range: commits from no PR" said "The commits after \`${RA:0:7}\` up to \`${RC:0:7}\`"
 
 # ── gallery ────────────────────────────────────────────────────────────────
 GURL=https://o.github.io/r/pr-7/

@@ -5,7 +5,8 @@ name: Visual check
 # The mechanics live in s3ntin3l8/visual-kit (the repo's `make visual-check`, see its CONTRACT.md);
 # this workflow only provides the runner, the history the base needs, the artifact and one sticky
 # PR comment. Advisory by design: the job reports, it does not gate. On a push to the default branch (drift-check) it
-# checks the commit against its parent, and a separate `drift` job goes red on a change the merged PR did not show.
+# checks the commit against the last one whose render a drift run filed (else the push's parent), and a separate
+# `drift` job goes red on a change that none of the PRs merged in between showed or declared.
 on:
   workflow_call:
     inputs:
@@ -82,10 +83,11 @@ on:
         default: true
       drift-check:
         description: >-
-          On a push to the default branch, check the commit against its parent instead of itself and flag a changed
-          scene that the merged PR neither showed in its own visual check nor declared in its `visual-expect`: a
-          `drift` job (`<caller job> / drift`) goes red and the merged PR gets a comment. Needs visual-kit 0.6.0 or
-          newer (`CACHE_HEAD`) and `base-cache`: each push then renders only its own commit and reuses its parent's
+          On a push to the default branch, check the commit against the last rendered one (the newest commit a drift
+          run filed a render for; else the push's parent) instead of itself and flag a changed scene that no PR merged
+          in between showed in its own visual check or declared in its `visual-expect`: a `drift` job
+          (`<caller job> / drift`) goes red and the newest of those PRs gets a comment. Needs visual-kit 0.6.0 or
+          newer (`CACHE_HEAD`) and `base-cache`: each push then renders only its own commit and reuses the earlier
           render. Off by default: with an older visual-kit nothing files a commit's render under its own key, so every
           push and every PR branching from the tip would render two sides instead of one.
         required: false
@@ -93,11 +95,12 @@ on:
         default: false
       drift-on-miss:
         description: >-
-          drift-check only: what a push does when its parent's render is not cached. A commit that changes what the
+          drift-check only: what a push does when the render of the commit it is compared with (the last rendered one,
+          else its parent) is not cached. A commit that changes what the
           render is keyed on (scenes.json, hooks, Dockerfile, baseHarness, cacheKeyFiles) always renders both sides,
           since it can never hit. Otherwise, by default, it renders its own
           commit alone (once, so later runs find that render sooner) and reports drift as not checked. Set true to
-          render the parent too and judge drift, at about twice the time.
+          render that commit too and judge drift, at about twice the time.
         required: false
         type: boolean
         default: false
@@ -124,10 +127,13 @@ on:
 
 # One run per PR: a push while the previous check still renders cancels it, so two runs never race to post the
 # sticky comment. The group name is deliberately not the caller's (`<workflow>-<ref>`): the same name in both
-# would make the called run cancel its own caller. A run on the default branch (the base cache) is never cancelled:
-# each one renders a base that pull requests branching from that commit will look for.
+# would make the called run cancel its own caller. All pushes to one branch share a group too: a running check always
+# finishes, and of the waiting ones only the newest is kept (GitHub replaces the pending run). Merges in a row would
+# otherwise each take a full render from the shared pool of jobs, while a PR that branches from a dropped commit renders
+# that base itself on a cache miss. drift-check loses nothing: it compares with the last commit that was rendered, not
+# with the parent. `-push` keeps a manual or scheduled run on the branch from cancelling a push's check.
 concurrency:
-  group: visual-check-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}${{ github.event_name == 'push' && format('-{0}', github.sha) || '' }}
+  group: visual-check-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}${{ github.event_name == 'push' && '-push' || '' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 # Dependencies the demo needs are installed by `.github/visual-setup.sh` when the repo has one
@@ -149,7 +155,7 @@ jobs:
       drift-unchecked: ${{ steps.check.outputs.drift-unchecked }}
       drift-head-only: ${{ steps.check.outputs.head-only }}
     env:
-      # A push to the default branch is checked against its parent (drift-check), so it renders its own commit.
+      # A push to the default branch is checked against an earlier commit (drift-check), so it renders its own commit.
       DRIFT: ${{ github.event_name == 'push' && inputs.drift-check && inputs.base-cache && '1' || '0' }}
       TARGET: ${{ inputs.target }}
       ROUTES: ${{ inputs.routes }}
@@ -195,19 +201,38 @@ jobs:
           base-sha: ${{ steps.fork.outputs.sha }}
           smoke-routes: ${{ inputs.smoke-routes }}
 
+      - name: Restore the last rendered commit
+        # drift-check: the SHA an earlier push recorded ("Record the last rendered commit"). Entries cannot be
+        # overwritten, so each run has its own key, this one's never exists yet, and the newest of the prefix is restored.
+        if: ${{ env.DRIFT == '1' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/visual-kit-tip
+          key: visual-kit-tip-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: visual-kit-tip-
+
       - name: Cache key for the base render
         id: base-key
         if: ${{ inputs.base-cache }}
         env:
           BEFORE: ${{ github.event.before }}
+          TIP_FILE: ${{ runner.temp }}/visual-kit-tip/sha
         run: |
           set -euo pipefail
           merge_base=$(git merge-base HEAD "origin/$BASE_REF")
-          # drift-check: the base is the parent commit, and this commit's own render is saved for the next run.
-          # The push's real parent (`before`), so every commit of a multi-commit push is judged; for a squash merge it
-          # is the tip's parent. A new branch or a force push has no usable `before`: then the tip's parent.
+          # drift-check: the base is an earlier commit, and this commit's own render is saved for the next run.
+          # First the last commit whose render a run filed: a waiting push run is dropped for a newer one (concurrency,
+          # above), so the parent may never have been rendered, and everything since that commit is judged here. It comes
+          # from a cache, so only a commit SHA that is an ancestor of HEAD counts (not after a force push, or in a re-run
+          # of an older commit). Else the push's real parent (`before`), so every commit of a multi-commit push is
+          # judged; for a squash merge it is the tip's parent. A new branch or a force push has no usable `before`: then
+          # the tip's parent.
           if [ "$DRIFT" = 1 ]; then
-            if [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null && git merge-base --is-ancestor "$BEFORE" HEAD; then
+            tip=""
+            if [ -f "$TIP_FILE" ]; then tip=$(head -n1 "$TIP_FILE"); fi
+            if [[ "$tip" =~ ^[0-9a-f]{40}$ ]] && [ "$tip" != "$(git rev-parse HEAD)" ] && git cat-file -e "$tip^{commit}" 2>/dev/null && git merge-base --is-ancestor "$tip" HEAD; then
+              merge_base=$tip
+            elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null && git merge-base --is-ancestor "$BEFORE" HEAD; then
               merge_base=$BEFORE
             elif parent=$(git rev-parse --verify -q HEAD~1); then
               merge_base=$parent
@@ -225,7 +250,7 @@ jobs:
           fi
           paths=(visual/scenes.json visual/hooks.mjs visual/host-hooks.sh visual/Dockerfile "${extra[@]}")
           harness=$(git ls-files -s -- "${paths[@]}" | sha256sum | cut -c1-16)
-          # drift-check: a commit that changes any of those misses its parent's render however long ago the parent ran,
+          # drift-check: a change to any of those misses the earlier commit's render however long ago that one ran,
           # so it renders both sides (below) instead of going unchecked. A diff that fails counts as a change.
           if [ "$DRIFT" = 1 ]; then
             if git diff --quiet "$merge_base" HEAD -- "${paths[@]}"; then changed=false; else changed=true; fi
@@ -297,7 +322,7 @@ jobs:
         run: |
           set -euo pipefail
           args=("BASE=origin/$BASE_REF")
-          # drift-check: this commit against its parent, and file this commit's render for the next run (CACHE_HEAD).
+          # drift-check: this commit against the earlier one, and file this commit's render for the next run (CACHE_HEAD).
           if [ "$DRIFT" = 1 ] && [ -n "$PARENT" ]; then
             args=("BASE=$PARENT")
             export CACHE_HEAD=1
@@ -360,6 +385,7 @@ jobs:
 
       - name: Save this commit's render as a base
         # drift-check: the next push (checked against this commit) and pull requests branching from it reuse it.
+        id: save
         if: ${{ !cancelled() && env.DRIFT == '1' && steps.check.outputs.head-cached == 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -374,6 +400,22 @@ jobs:
           mode: drift
           report-path: ${{ inputs.report-path }}
           parent-sha: ${{ steps.base-key.outputs.base }}
+
+      - name: Note the rendered commit
+        # drift-check: only a commit whose render was filed, and only after the drift step, so that a run cancelled or
+        # timed out before it judged leaves its changes to the next push.
+        id: tip
+        if: ${{ !cancelled() && env.DRIFT == '1' && steps.save.outcome == 'success' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/visual-kit-tip"
+          git rev-parse HEAD > "$RUNNER_TEMP/visual-kit-tip/sha"
+
+      - name: Record the last rendered commit
+        if: ${{ !cancelled() && steps.tip.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/visual-kit-tip
+          key: visual-kit-tip-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Comment the summary on the PR
         # A fork's token is read-only, and its code is not ours to report on.
@@ -512,7 +554,7 @@ jobs:
             exit 1
           fi
           if [ "$DRIFT" = true ]; then
-            echo "::error::Visual drift: $SCENES changed on this commit, but the merged PR neither showed nor declared them. See the visual-check job's summary and the comment on the PR."
+            echo "::error::Visual drift: $SCENES changed, but no PR merged since the compared commit showed or declared them. See the visual-check job's summary and the comment on the newest of those PRs."
             exit 1
           fi
           echo "No visual drift on this commit."
