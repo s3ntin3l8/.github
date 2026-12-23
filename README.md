@@ -62,6 +62,70 @@ gofmt, `go vet`, `go build`, tests via `gotestsum` (race + coverage + JUnit), Co
 - **Pre-build hook:** if a `.github/ci-prebuild.sh` exists in the repo, it runs before build (e.g. to stub `//go:embed` assets). Keep that logic in the script — there is no command-string input.
 - **Expects:** a `go.mod` at the repo root (or override `go-version-file`).
 
+### Skipping the tests of an untouched workspace
+
+`ci-python`, `ci-node` and `ci-go` take **`run-tests`** (default `true`). The caller sets it from its own change detection. Don't put an `if:` for this on the calling job instead: the called jobs then never report, and a required check such as `test-node / test-merge` stays "Expected" and blocks the merge. A job or step that the reusable workflow skips itself satisfies a required check.
+
+With `false`, only tests, coverage and coverage uploads are skipped. Lint, format, typecheck, build and security scans still run.
+
+This example has a Python backend (`app/`, `tests/`) and a Node frontend (`web/`):
+
+```yaml
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.diff.outputs.backend }}
+      web: ${{ steps.diff.outputs.web }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        shell: bash   # sets pipefail
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          backend=true
+          web=true
+          # Only a pull request is filtered. A push always runs everything.
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            files=$(git -c core.quotepath=false diff --name-only --no-renames "$BASE_SHA...HEAD")
+            # Skip a workspace only if EVERY changed file belongs to the other one,
+            # so a shared or unknown file runs both.
+            grep -qv '^web/' <<< "$files" || backend=false
+            grep -qvE '^(app|tests)/' <<< "$files" || web=false
+          fi
+          echo "backend=$backend" >> "$GITHUB_OUTPUT"
+          echo "web=$web" >> "$GITHUB_OUTPUT"
+
+  test-python:
+    needs: changes
+    if: ${{ !cancelled() }}   # run even when `changes` failed
+    uses: s3ntin3l8/.github/.github/workflows/ci-python.yml@main
+    with:
+      run-tests: ${{ needs.changes.result != 'success' || needs.changes.outputs.backend != 'false' }}
+    secrets: inherit
+
+  test-node:
+    needs: changes
+    if: ${{ !cancelled() }}
+    uses: s3ntin3l8/.github/.github/workflows/ci-node.yml@main
+    with:
+      working-directory: 'web'
+      cache-dependency-path: 'web/package-lock.json'
+      run-tests: ${{ needs.changes.result != 'success' || needs.changes.outputs.web != 'false' }}
+    secrets: inherit
+```
+
+Rules:
+
+- **A push to the default branch always runs everything.**
+- **Shared files count for every workspace that uses them** (a schema, a lockfile, the CI files). If you list paths per workspace instead of excluding the other one, add the shared paths to each list.
+- **A failed `changes` job must not lead to skipped tests that look green.** Keep `if: ${{ !cancelled() }}` on the callers and the `needs.changes.result != 'success' ||` part of `run-tests`, so a failure or a missing output runs the tests.
+- A skipped run uploads no coverage for that workspace, so a Codecov status or report on that commit covers only what ran.
+
 ### [CI-Mobile](.github/workflows/ci-mobile.yml)
 Native Android and iOS companion application CI with `gomobile` support. Runs JDK 21, `setup-gradle@v6`, Android SDK/NDK, Go module & build caching, Xcode `DerivedData` caching, and simulator-only iOS testing on PRs with full multi-slice builds on `main` merges.
 - **Caller permissions:** none beyond the default `contents: read`.
@@ -376,70 +440,6 @@ in the `review-bot` profile's `.env` (`HERMES_APP_ID`, `HERMES_APP_PRIVATE_KEY`,
 you must add `HERMES_APP_ID` + `HERMES_APP_PRIVATE_KEY` (and `HERMES_INSTALLATION_ID` if you
 installed the App on more than one account/org) to `~/.hermes/profiles/review-bot/.env` on
 `hermes-01`, plus copy `scripts/app-token.sh` to `~/.h....sh`.
-
-### Skipping the tests of an untouched workspace
-
-`ci-python`, `ci-node` and `ci-go` take **`run-tests`** (default `true`). The caller sets it from its own change detection. Don't put an `if:` for this on the calling job instead: the called jobs then never report, and a required check such as `test-node / test-merge` stays "Expected" and blocks the merge. A job or step that the reusable workflow skips itself satisfies a required check.
-
-With `false`, only tests, coverage and coverage uploads are skipped. Lint, format, typecheck, build and security scans still run.
-
-This example has a Python backend (`app/`, `tests/`) and a Node frontend (`web/`):
-
-```yaml
-jobs:
-  changes:
-    runs-on: ubuntu-latest
-    outputs:
-      backend: ${{ steps.diff.outputs.backend }}
-      web: ${{ steps.diff.outputs.web }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - id: diff
-        shell: bash   # sets pipefail
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          backend=true
-          web=true
-          # Only a pull request is filtered. A push always runs everything.
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            files=$(git -c core.quotepath=false diff --name-only --no-renames "$BASE_SHA...HEAD")
-            # Skip a workspace only if EVERY changed file belongs to the other one,
-            # so a shared or unknown file runs both.
-            grep -qv '^web/' <<< "$files" || backend=false
-            grep -qvE '^(app|tests)/' <<< "$files" || web=false
-          fi
-          echo "backend=$backend" >> "$GITHUB_OUTPUT"
-          echo "web=$web" >> "$GITHUB_OUTPUT"
-
-  test-python:
-    needs: changes
-    if: ${{ !cancelled() }}   # run even when `changes` failed
-    uses: s3ntin3l8/.github/.github/workflows/ci-python.yml@main
-    with:
-      run-tests: ${{ needs.changes.result != 'success' || needs.changes.outputs.backend != 'false' }}
-    secrets: inherit
-
-  test-node:
-    needs: changes
-    if: ${{ !cancelled() }}
-    uses: s3ntin3l8/.github/.github/workflows/ci-node.yml@main
-    with:
-      working-directory: 'web'
-      cache-dependency-path: 'web/package-lock.json'
-      run-tests: ${{ needs.changes.result != 'success' || needs.changes.outputs.web != 'false' }}
-    secrets: inherit
-```
-
-Rules:
-
-- **A push to the default branch always runs everything.**
-- **Shared files count for every workspace that uses them** (a schema, a lockfile, the CI files). If you list paths per workspace instead of excluding the other one, add the shared paths to each list.
-- **A failed `changes` job must not lead to skipped tests that look green.** Keep `if: ${{ !cancelled() }}` on the callers and the `needs.changes.result != 'success' ||` part of `run-tests`, so a failure or a missing output runs the tests.
-- A skipped run uploads no coverage for that workspace, so a Codecov status or report on that commit covers only what ran.
 
 ### Minimal caller example
 ```yaml
