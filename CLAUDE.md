@@ -17,7 +17,8 @@ here is live in every consumer's *next* CI run — there is no staging.** Theref
   actionlint, zizmor and `hermes-harness` (`scripts/test-hermes-review.sh`, which runs
   `hermes-review.yml`'s own steps against a fake `gh` and a fake Hermes; the same job also runs
   `scripts/test-docker-publish-merge.sh` for `docker-publish.yml`'s merge job and
-  `scripts/test-actions-cache-prune.sh` for `actions-cache-prune.yml`); all three are
+  `scripts/test-actions-cache-prune.sh` for `actions-cache-prune.yml` and
+  `scripts/test-rerun-unacquired-jobs.sh` for `rerun-unacquired-jobs.yml`); all three are
   required to merge. For any other workflow, and for a final check of Hermes changes, the
   real test is a consumer: point a throwaway branch in a consumer repo (e.g. `runway`)
   at your feature ref — `uses: s3ntin3l8/.github/.github/workflows/<x>.yml@<your-branch>` —
@@ -74,6 +75,7 @@ When you change what permissions a workflow needs, update the per-workflow
 | `ghcr-cleanup` | `packages: write` |
 | `actions-cache-prune` | `actions: write`, `pull-requests: read` |
 | `dependency-review` | `contents: read` |
+| `rerun-unacquired-jobs` | `actions: write`, `checks: read` |
 | `hermes-review` | `contents: read` (all `gh` calls use the Hermes App token) |
 | `visual-refresh` | `contents: write`, `pull-requests: write`, `actions: write` (self-approves its own bot-branch runs) |
 | `visual-check` | `contents: read`, `pull-requests: write` (the optional `health` job: `contents: read`; with `pages: true` the caller also grants `contents: write`, `pages: write`, `id-token: write` for the `publish` and `deploy` jobs) |
@@ -93,7 +95,8 @@ comment only works once the caller is on `main`.
 - `.github/workflows/*.yml` — reusable workflows (`workflow_call`; `hermes.yml` and
   `repo-settings-audit.yml` are this repo's own callers/jobs, not reusable): `ci-python`,
   `ci-node`, `ci-go`, `ci-tauri`, `docker-publish`, `codeql`, `release-please`,
-  `ghcr-cleanup`, `actions-cache-prune`, `dependency-review`, `visual-check`, `visual-refresh`.
+  `ghcr-cleanup`, `actions-cache-prune`, `dependency-review`, `rerun-unacquired-jobs`,
+  `visual-check`, `visual-refresh`.
 - `blueprints/python/` — files to **copy into** a new project (Makefile,
   `pre-commit.yaml`, `pyproject.toml`, README template). These are parallel copies of
   what the **[`python-backend-template`](https://github.com/s3ntin3l8/python-backend-template)**

@@ -185,6 +185,38 @@ Fails the run and opens an issue when a release lacks expected files, and closes
 - **Inputs:** `tag`, `expected-assets` (newline list of file names or bash globs), `recovery-hint` (optional Markdown for the issue), `runner`.
 - Call it after the publish job with `if: ${{ !cancelled() && ... }}`, so a failed or skipped upload is still checked.
 
+### [Re-run-Unacquired-Jobs](.github/workflows/rerun-unacquired-jobs.yml)
+Re-runs the failed jobs of a finished run when its only problem is that GitHub had no hosted runner free (mostly macOS): the job is cancelled without starting, annotated "The job was not acquired by Runner of type hosted even after multiple attempts". It waits for the new attempt and decides again, until the run succeeds or it gives up.
+- **Caller permissions (required):** `actions: write` (to re-run), `checks: read` (to read the annotation).
+- **Inputs:**
+  - `run-id` (required): the run to look at.
+  - `max-attempts` (default `6`): compared with the run's `run_attempt`, so manual re-runs count too.
+  - `ignore-jobs` (default empty): newline list of bash globs of job names that fail only as a consequence, such as a check for missing release files. A job inside a reusable workflow is named `caller job / job`.
+  - `runner` (default `ubuntu-latest`).
+- **Left alone (the job succeeds and logs why):** a job that really failed, a run a person cancelled, or a cancelled job without that annotation, even one matching `ignore-jobs`. Matrix legs cancelled by `fail-fast` count as cancelled, so set `fail-fast: false` on a matrix you want re-run.
+- **Gives up with an error** naming `gh run rerun <run id> --failed` at `max-attempts`, shortly before its 350-minute timeout, or when the API keeps failing.
+
+```yaml
+name: Re-run unacquired jobs
+
+on:
+  workflow_run:
+    workflows: ['Release Please']   # the `name:` of the workflow to watch
+    types: [completed]
+
+jobs:
+  rerun:
+    if: ${{ github.event.workflow_run.conclusion != 'success' }}
+    permissions:
+      actions: write
+      checks: read
+    uses: s3ntin3l8/.github/.github/workflows/rerun-unacquired-jobs.yml@main
+    with:
+      run-id: ${{ github.event.workflow_run.id }}
+      ignore-jobs: |
+        verify-assets*
+```
+
 ### [CodeQL](.github/workflows/codeql.yml)
 Advanced semantic security scanning. Code scanning is free on public repos; private repos need GitHub Advanced Security.
 - **Caller permissions (required):** `actions: read`, `contents: read`, `security-events: write`.

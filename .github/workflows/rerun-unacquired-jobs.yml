@@ -1,0 +1,171 @@
+name: Re-run Unacquired Jobs
+
+# GitHub sometimes has no hosted runner free (mostly macOS): the job is cancelled
+# without ever starting, and the release stays without its files. This re-runs the
+# failed jobs of a finished run when that is the only reason it failed. A job that
+# really failed, or a run a person cancelled, is left alone. Call it from an
+# `on: workflow_run` caller; see README.md.
+
+on:
+  workflow_call:
+    inputs:
+      run-id:
+        description: "Run to look at, e.g. the caller's github.event.workflow_run.id."
+        required: true
+        type: string
+      max-attempts:
+        description: "No further re-run once the run's run_attempt reaches this."
+        required: false
+        type: number
+        default: 6
+      ignore-jobs:
+        description: >-
+          Newline-separated bash globs of job names that fail only as a consequence,
+          e.g. a check for missing release files. Their failure does not prevent the re-run.
+        required: false
+        type: string
+        default: ''
+      runner:
+        description: "Runner label. Defaults to GitHub-hosted."
+        required: false
+        type: string
+        default: 'ubuntu-latest'
+
+jobs:
+  rerun:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 350
+    concurrency:
+      group: rerun-unacquired-jobs-${{ inputs.run-id }}
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      checks: read
+    steps:
+      - name: Re-run the jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run-id }}
+          MAX_ATTEMPTS: ${{ inputs.max-attempts }}
+          IGNORE_JOBS: ${{ inputs.ignore-jobs }}
+          # Ten minutes short of timeout-minutes, so that giving up is an error
+          # with the recovery command and not a silent timeout.
+          DEADLINE_SECONDS: '20400'
+          POLL_SECONDS: '120'
+        run: |
+          set -euo pipefail
+
+          give_up() {
+            echo "::error::$1 Run $RUN_ID of $REPO needs a manual re-run: gh run rerun $RUN_ID --failed"
+            exit 1
+          }
+
+          [[ $RUN_ID =~ ^[0-9]+$ ]] || { echo "::error::'run-id' must be a number."; exit 1; }
+          [[ $MAX_ATTEMPTS =~ ^[1-9][0-9]*$ ]] || { echo "::error::'max-attempts' must be a positive integer."; exit 1; }
+
+          # Sets RESPONSE. A lookup that keeps failing ends the script: it must never
+          # read as "never acquired". Not called in $(...), so that the exit applies.
+          read_api() {
+            local try
+            for try in 1 2 3; do
+              if RESPONSE=$(timeout 60 gh api --paginate "$1"); then return 0; fi
+              echo "Lookup failed (try $try of 3): $1"
+              if [ "$try" -lt 3 ]; then sleep 10; fi
+            done
+            give_up "Could not read $1."
+          }
+
+          read_run() {
+            read_api "repos/$REPO/actions/runs/$RUN_ID"
+            status=$(jq -r '.status' <<<"$RESPONSE")
+            conclusion=$(jq -r '.conclusion' <<<"$RESPONSE")
+            attempt=$(jq -r '.run_attempt' <<<"$RESPONSE")
+            [[ $attempt =~ ^[0-9]+$ ]] || give_up "The run has no readable run_attempt."
+          }
+
+          ignored() {
+            local pattern
+            while IFS= read -r pattern; do
+              pattern="${pattern#"${pattern%%[![:space:]]*}"}"
+              pattern="${pattern%"${pattern##*[![:space:]]}"}"
+              [ -n "$pattern" ] || continue
+              # shellcheck disable=SC2053  # unquoted on purpose: the line is a glob
+              if [[ $1 == $pattern ]]; then return 0; fi
+            done <<<"$IGNORE_JOBS"
+            return 1
+          }
+
+          # Returns 0 if the latest attempt failed only for lack of a runner.
+          # Otherwise logs why the run is left alone and returns 1.
+          only_unacquired() {
+            if [ "$status" != completed ]; then
+              echo "Leaving the run alone: it is $status, not completed."; return 1
+            fi
+            if [ "$conclusion" = success ]; then
+              echo "Attempt $attempt succeeded; nothing to re-run."; return 1
+            fi
+
+            local jobs job name result check found=0
+            read_api "repos/$REPO/actions/runs/$RUN_ID/attempts/$attempt/jobs?per_page=100"
+            jobs=$(jq -c '.jobs[]' <<<"$RESPONSE") || give_up "Could not parse the job list."
+            while IFS= read -r job; do
+              [ -n "$job" ] || continue
+              result=$(jq -r '.conclusion' <<<"$job")
+              case "$result" in success | skipped) continue ;; esac
+              name=$(jq -r '.name' <<<"$job")
+
+              if [ "$result" = cancelled ] \
+                && jq -e '(.runner_name // "") == "" and ((.steps // []) | length) == 0' <<<"$job" >/dev/null; then
+                check=$(jq -r '.check_run_url | split("/") | last' <<<"$job")
+                read_api "repos/$REPO/check-runs/$check/annotations?per_page=100"
+                if jq -se 'add // [] | any(.[]; .message // "" | contains(
+                    "The job was not acquired by Runner of type hosted even after multiple attempts"))' \
+                  <<<"$RESPONSE" >/dev/null; then
+                  echo "Never acquired by a runner: $name"
+                  found=1
+                  continue
+                fi
+              fi
+
+              # Only a failure is excused: a cancelled job may be a person's doing.
+              if [ "$result" = failure ] && ignored "$name"; then
+                echo "Ignored (matches ignore-jobs): $name"
+                continue
+              fi
+
+              echo "Leaving the run alone: job '$name' ended with '$result' for another reason."
+              return 1
+            done <<<"$jobs"
+
+            if [ "$found" -eq 0 ]; then
+              echo "Leaving the run alone: no job was left without a runner."; return 1
+            fi
+          }
+
+          check_time() {
+            if [ $((SECONDS + POLL_SECONDS)) -ge "$DEADLINE_SECONDS" ]; then
+              give_up "Out of time at attempt $attempt."
+            fi
+          }
+
+          read_run
+          while only_unacquired; do
+            if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+              give_up "Still no runner at attempt $attempt (max-attempts: $MAX_ATTEMPTS)."
+            fi
+            check_time
+            echo "Re-running the failed jobs of attempt $attempt."
+            timeout 60 gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs" >/dev/null \
+              || give_up "The re-run request failed."
+
+            # A re-run by GITHUB_TOKEN may start no workflow_run event, so wait here.
+            # Until the new attempt shows up, the run still reports the old one.
+            previous=$attempt
+            while :; do
+              check_time
+              sleep "$POLL_SECONDS"
+              read_run
+              if [ "$attempt" -gt "$previous" ] && [ "$status" = completed ]; then break; fi
+            done
+          done
