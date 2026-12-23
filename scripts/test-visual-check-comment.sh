@@ -51,7 +51,8 @@ case "$joined" in
   "api repos/"*"/commits/"*"/pulls"*)
     # $STATE/commit_pr-<sha> per commit, else commit_pr for every one.
     sha=$(printf '%s' "$joined" | sed -n 's|.*/commits/\([0-9a-f]*\)/pulls.*|\1|p')
-    cat "$STATE/commit_pr-$sha" 2>/dev/null || cat "$STATE/commit_pr" 2>/dev/null ;;
+    [ ! -e "$STATE/lookup-fails-$sha" ] || { echo 'HTTP 502' >&2; exit 1; }
+    cat "$STATE/commit_pr-$sha" 2>/dev/null || cat "$STATE/commit_pr" 2>/dev/null || true ;;  # real gh succeeds on an empty list
   "pr view "*"--json isCrossRepository"*) cat "$STATE/fork-$3" 2>/dev/null || cat "$STATE/fork" 2>/dev/null || echo false ;;
   "pr view "*"--json body"*) cat "$STATE/pr_body-$3" 2>/dev/null || cat "$STATE/pr_body" 2>/dev/null || exit 1 ;;
   "pr view "*"--json closingIssuesReferences"*) [ -e "$STATE/closes-denied" ] && exit 1; cat "$STATE/closes" 2>/dev/null ;;
@@ -510,6 +511,13 @@ rm "$STATE/comments/310.github-actions[bot]"; echo true > "$STATE/fork-7"; touch
 range_drift
 check "drift range: an unreadable comment behind a fork still gives no verdict" bash -c "! grep -q judged '$STATE/out'"
 check "drift range: and names its PR" said "(#5): its visual check comment could not be read"
+
+range lookup-failed
+touch "$STATE/lookup-fails-$RB"
+range_drift
+check "drift range: a failed PR lookup gives no verdict" bash -c "! grep -q -E 'judged|drift=' '$STATE/out'"
+check "drift range: and names the commit" said "the pull request of commit \`${RB:0:7}\` could not be looked up"
+check "drift range: and posts nothing" bash -c "! grep -q create '$STATE/log'"
 
 range one-pr
 echo 7 > "$STATE/commit_pr-$RB"

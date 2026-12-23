@@ -131,9 +131,10 @@ on:
 # finishes, and of the waiting ones only the newest is kept (GitHub replaces the pending run). Merges in a row would
 # otherwise each take a full render from the shared pool of jobs, while a PR that branches from a dropped commit renders
 # that base itself on a cache miss. drift-check loses nothing: it compares with the last commit that was rendered, not
-# with the parent. `-push` keeps a manual or scheduled run on the branch from cancelling a push's check.
+# with the parent. `-push` keeps a manual or scheduled run on the branch from cancelling a push's check. A re-run of a
+# push run gets a group of its own: it checks an older commit, so it must never replace a newer commit's waiting run.
 concurrency:
-  group: visual-check-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}${{ github.event_name == 'push' && '-push' || '' }}
+  group: visual-check-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}${{ github.event_name == 'push' && (github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '-push') || '' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 # Dependencies the demo needs are installed by `.github/visual-setup.sh` when the repo has one

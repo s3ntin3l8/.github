@@ -105,8 +105,23 @@ for drift, cached, saved in itertools.product(("0", "1"), ("", "true"), ("succes
         sys.exit("FAIL: the record step must follow the note step")
 open(sys.argv[2] + "/tip.sh", "w").write(tip_note["run"])
 group = yaml.safe_load(open(sys.argv[1]))["concurrency"]
-if "github.sha" in group["group"] or "github.event_name == 'push' && '-push'" not in group["group"]:
-    sys.exit("FAIL: all pushes to one branch must share a concurrency group, apart from other events")
+def group_of(event, attempt=1, run_id=1):
+    # GitHub's && and || return an operand, as Python's and/or do.
+    def value(m):
+        py = m.group(1).replace("&&", " and ").replace("||", " or ")
+        for name, v in (("github.event_name", repr(event)), ("github.run_attempt", str(attempt)), ("github.run_id", str(run_id)),
+                        ("github.event.pull_request.number", "0" if event == "push" else "7"),
+                        ("github.event.issue.number", "0"), ("github.repository", "'o/r'"), ("github.ref", "'refs/heads/main'")):
+            py = py.replace(name, v)
+        return str(eval(py, {"format": lambda f, *a: f.format(*a)}))
+    return re.sub(r"\$\{\{ (.*?) \}\}", value, group["group"])
+pushed = "visual-check-o/r-refs/heads/main"
+for got, want in ((group_of("push", run_id=1), pushed + "-push"), (group_of("push", run_id=2), pushed + "-push"),
+                  (group_of("push", attempt=2, run_id=1), pushed + "-rerun-1"),
+                  (group_of("workflow_dispatch"), "visual-check-o/r-7"),
+                  (group_of("pull_request", attempt=2), "visual-check-o/r-7")):
+    if got != want:
+        sys.exit(f"FAIL: concurrency group {got!r}, want {want!r}: pushes share one, a re-run of one stays out of it")
 if group["cancel-in-progress"] != "${{ github.event_name != 'push' }}":
     sys.exit("FAIL: a running push check is never cancelled, a pull request's is")
 verdict = next(s for s in jobs["drift"]["steps"] if s.get("name") == "Drift verdict")

@@ -269,7 +269,11 @@ drift() {
   if [ -n "${PARENT_SHA:-}" ]; then range=$(git rev-list --first-parent "$PARENT_SHA..$COMMIT_SHA" 2>/dev/null) || range=""; fi
   [ -n "$range" ] || range=$COMMIT_SHA
   for sha in $range; do
-    number=$(gh api "repos/$REPO/commits/$sha/pulls" --jq '[.[] | select(.merged_at != null)][0].number // empty' 2>/dev/null) || number=""
+    if ! number=$(gh api "repos/$REPO/commits/$sha/pulls" --jq '[.[] | select(.merged_at != null)][0].number // empty' 2>/dev/null); then
+      # A failed lookup is not "no pull request": its declarations would be missing, so there is no verdict.
+      note "\`$short\`: the pull request of commit \`${sha:0:7}\` could not be looked up, so drift is not judged."
+      return 0
+    fi
     [[ "$number" =~ ^[0-9]+$ ]] || continue
     [[ " ${prs[*]} " == *" $number "* ]] || prs+=("$number")
   done
