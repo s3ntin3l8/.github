@@ -153,6 +153,12 @@ Multi-arch builds (amd64/arm64), GHCR push, and Cosign signing.
 - **Audit gate (`audit-command`, optional):** a command that must pass before the release tags exist. The merge job assembles the manifest under a throwaway `audit-<run>-<attempt>` tag, runs the command (`bash -e -o pipefail`, 10-minute limit) from the checked-out source root with the candidate `<registry>/<image>@sha256:...` appended as its last argument (also `$IMAGE_REF`), then signs **that digest** and promotes it to the release tags, failing unless every tag resolves to it. A failing command creates no release tag and no signature, but the `audit-*` candidate tag has already been pushed and stays pullable (`docker-publish` never removes candidate tags; `ghcr-cleanup` prunes them once they are older than its `audit-retention`, 7 days by default, so run that on the package). `image-audit/` is kept as the `release-image-audit-<image-slug>` artifact (90 days) when present. Empty (the default) keeps the plain flow (create tags, then sign). The command is code from the repository being built, but it runs with more than a Dockerfile build gets: the job's registry login and `id-token: write`. Only pass a command you would trust with those. Example: `audit-command: python -m scripts.audit_release_image --output image-audit`.
 - **Build-arg check:** each `build-args` key is checked against `dockerfile`. The build **fails** when the final stage references `$X` without its own `ARG X` (the value would be silently empty) and **warns** when `X` appears nowhere in the Dockerfile. An arg consumed only in a builder stage (baked into a bundle) is fine.
 
+### [Verify-Release-Assets](.github/workflows/verify-release-assets.yml)
+Fails the run and opens an issue when a release lacks expected files, and closes the issue once a later run finds them all.
+- **Caller permissions (required):** `contents: read`, `issues: write`.
+- **Inputs:** `tag`, `expected-assets` (newline list of file names or bash globs), `recovery-hint` (optional Markdown for the issue), `runner`.
+- Call it after the publish job with `if: ${{ !cancelled() && ... }}`, so a failed or skipped upload is still checked.
+
 ### [CodeQL](.github/workflows/codeql.yml)
 Advanced semantic security scanning. Code scanning is free on public repos; private repos need GitHub Advanced Security.
 - **Caller permissions (required):** `actions: read`, `contents: read`, `security-events: write`.
