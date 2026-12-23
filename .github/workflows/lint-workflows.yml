@@ -91,6 +91,10 @@ jobs:
       - name: Run the release-asset verification harness
         run: PATH="$RUNNER_TEMP/venv/bin:$PATH" bash scripts/test-verify-release-assets.sh
 
+      # rerun-unacquired-jobs re-runs release jobs in its consumers: its decision runs against a fake gh.
+      - name: Run the unacquired-job re-run harness
+        run: PATH="$RUNNER_TEMP/venv/bin:$PATH" bash scripts/test-rerun-unacquired-jobs.sh
+
       - name: Parse the composite actions
         # actionlint checks workflows, not action.yml: a manifest that is not valid YAML only fails in a caller's run.
         run: |
