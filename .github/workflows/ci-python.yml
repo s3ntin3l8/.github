@@ -59,6 +59,14 @@ on:
         required: false
         type: string
         default: ''
+      run-tests:
+        description: >-
+          Set to false to skip the test, coverage and coverage upload steps. Lint,
+          type check, secret detection and dependency audit still run.
+          The caller decides this from its own change detection (see README.md). No job or check name changes.
+        required: false
+        type: boolean
+        default: true
     secrets:
       CODECOV_TOKEN:
         required: false
@@ -223,6 +231,7 @@ jobs:
             fi
           fi
       - name: Run tests with coverage
+        if: ${{ inputs.run-tests }}
         env:
           COVERAGE_SOURCE: ${{ inputs.coverage-source }}
           COVERAGE_FAIL_UNDER: ${{ inputs.coverage-fail-under }}
@@ -251,6 +260,7 @@ jobs:
                 --cov-fail-under="$COVERAGE_FAIL_UNDER"
           fi
       - name: Upload coverage reports to Codecov
+        if: ${{ inputs.run-tests }}
         continue-on-error: true  # reporting only; a Codecov outage must not fail CI
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
@@ -259,7 +269,7 @@ jobs:
       - name: Upload test results to Codecov (Test Analytics)
         # Upload even when tests FAIL — that is the point of Test Analytics — but
         # skip cleanly when there is no junit.xml (e.g. a lint-only repo with no pytest).
-        if: ${{ !cancelled() && hashFiles('junit.xml') != '' }}
+        if: ${{ !cancelled() && inputs.run-tests && hashFiles('junit.xml') != '' }}
         continue-on-error: true  # reporting only; a Codecov outage must not fail CI
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
