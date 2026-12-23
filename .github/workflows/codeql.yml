@@ -26,8 +26,9 @@ on:
           Path to a CodeQL configuration file in the caller's repository, e.g.
           "./.github/codeql/codeql-config.yml" (passed straight to
           codeql-action/init). Mainly for "paths-ignore": alerts in ignored
-          files are no longer reported. The "queries" input replaces any
-          "queries" list in the file. Empty (the default) means no file.
+          files are no longer reported. The "queries" input (which has a
+          default) replaces any "queries" list in the file; pass queries: ''
+          to use the file's list. Empty (the default) means no file.
         required: false
         type: string
         default: ''
