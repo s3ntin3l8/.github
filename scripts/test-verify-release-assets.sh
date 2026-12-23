@@ -24,7 +24,7 @@ PY
 # FAKE_VIEW_FAIL: the release lookup fails.
 cat > "$TMP/bin/gh" <<'GH'
 #!/usr/bin/env bash
-echo "gh $1 $2 ${3:-}" >> "$CALL_LOG"
+echo "gh $*" >> "$CALL_LOG"
 case "$1 $2" in
   "release view")
     [ -n "${FAKE_VIEW_FAIL:-}" ] && { echo "HTTP 502" >&2; exit 1; }
@@ -69,6 +69,8 @@ check "complete release writes no issue" lacks "$CALLS" "gh issue create"
 run_case "app-v1-linux.tar.gz" "" "$LIST"
 check "missing file fails" [ "$RC" -eq 1 ]
 check "missing file opens an issue" has "$CALLS" "gh issue create"
+# The login, not the search-only `app/<slug>` form, which matches nothing here.
+check "lookup filters on the bot's login" has "$CALLS" "--author github-actions[bot]"
 check "issue names the missing file" has "$BODY_TEXT" "app-v1-mac.dmg"
 check "issue omits present files" lacks "$BODY_TEXT" "linux"
 check "issue carries the hint" has "$BODY_TEXT" "rebuild it"

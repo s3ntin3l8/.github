@@ -33,6 +33,10 @@ jobs:
   verify:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
+    # Two runs for one tag would both find no issue and open one each.
+    concurrency:
+      group: verify-release-assets-${{ inputs.tag }}
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: write
@@ -70,7 +74,7 @@ jobs:
           done <<<"$EXPECTED"
 
           title="fix(release): $TAG is missing release assets"
-          issue=$(gh issue list --state open --author 'app/github-actions' --limit 100 --json number,title \
+          issue=$(gh issue list --state open --author 'github-actions[bot]' --limit 100 --json number,title \
             | jq -r --arg t "$title" 'map(select(.title == $t)) | .[0].number // empty')
 
           if [ "${#missing[@]}" -eq 0 ]; then
