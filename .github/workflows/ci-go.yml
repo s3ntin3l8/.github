@@ -31,6 +31,14 @@ on:
         required: false
         type: boolean
         default: true
+      timeout-minutes:
+        description: >-
+          Timeout in minutes for the whole lint-and-test job, all steps included.
+          Keep any `go test -timeout` below it, so a hung test fails with Go's
+          stack dump instead of the job being cancelled.
+        required: false
+        type: number
+        default: 15
     secrets:
       CODECOV_TOKEN:
         required: false
@@ -38,7 +46,7 @@ on:
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
     steps:
