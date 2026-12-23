@@ -99,6 +99,13 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      # A release-please pull request skips tests and coverage only (README.md, "Release pull requests").
+      RELEASE_PR: >-
+        ${{ github.event_name == 'pull_request' &&
+        github.event.pull_request.user.login == 'github-actions[bot]' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.head_ref, 'release-please--') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -166,15 +173,16 @@ jobs:
         run: cargo clippy --locked --all-targets --all-features $CLIPPY_ARGS
 
       - name: Test
+        if: ${{ env.RELEASE_PR == 'false' }}
         working-directory: ${{ inputs.working-directory }}
         run: cargo test --locked --all-features
 
       - name: Install cargo-llvm-cov
-        if: ${{ inputs.coverage }}
+        if: ${{ inputs.coverage && env.RELEASE_PR == 'false' }}
         uses: taiki-e/install-action@cargo-llvm-cov
 
       - name: Coverage with cargo-llvm-cov
-        if: ${{ inputs.coverage }}
+        if: ${{ inputs.coverage && env.RELEASE_PR == 'false' }}
         working-directory: ${{ inputs.working-directory }}
         run: cargo llvm-cov --locked --all-features --lcov --output-path lcov.info
 
@@ -190,7 +198,7 @@ jobs:
       # documented format: LF = lines found, LH = lines hit) instead of a
       # second tool invocation with fragile positional field indexing.
       - name: Enforce coverage threshold
-        if: ${{ inputs.coverage && inputs.coverage-fail-under != '0' }}
+        if: ${{ inputs.coverage && env.RELEASE_PR == 'false' && inputs.coverage-fail-under != '0' }}
         working-directory: ${{ inputs.working-directory }}
         shell: bash
         env:
@@ -202,7 +210,7 @@ jobs:
             'BEGIN { if (got+0 < need+0) { printf "::error::coverage %.2f%% below threshold %.2f%%\n", got, need; exit 1 } }'
 
       - name: Upload coverage to Codecov
-        if: ${{ inputs.coverage }}
+        if: ${{ inputs.coverage && env.RELEASE_PR == 'false' }}
         continue-on-error: true  # reporting only; a Codecov outage must not fail CI
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:

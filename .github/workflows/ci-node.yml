@@ -235,7 +235,12 @@ jobs:
   # which the caller can just as well write out. `test-shard-matrix` wins
   # when both are set.
   shard-plan:
-    if: ${{ inputs.run-tests && fromJSON(inputs.test-shards) > 1 && inputs.test-shard-matrix == '' }}
+    if: >-
+      ${{ inputs.run-tests && fromJSON(inputs.test-shards) > 1 && inputs.test-shard-matrix == '' &&
+      !(github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'github-actions[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'release-please--')) }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 2
     permissions:
@@ -276,6 +281,12 @@ jobs:
     env:
       WD_PREFIX: ${{ format('{0}/', inputs.working-directory) }}
       SHARDED: ${{ fromJSON(inputs.test-shards) > 1 }}
+      # run-tests, except on a release-please pull request (README.md, "Release pull requests").
+      RUN_TESTS: >-
+        ${{ inputs.run-tests && !(github.event_name == 'pull_request' &&
+        github.event.pull_request.user.login == 'github-actions[bot]' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.head_ref, 'release-please--')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -453,7 +464,7 @@ jobs:
             npm run "$TYPECHECK_SCRIPT"
           fi
       - name: Test
-        if: ${{ inputs.run-tests && env.SHARDED == 'false' }}
+        if: ${{ env.RUN_TESTS == 'true' && env.SHARDED == 'false' }}
         env:
           TEST_SCRIPT: ${{ inputs.test-script }}
           TEST_POOL: ${{ inputs.test-pool }}
@@ -480,7 +491,7 @@ jobs:
         # `always()` so the outputs are still set when the test step above
         # fails — the coverage-upload step can then skip gracefully instead
         # of the workflow bailing on a missing-output reference.
-        if: ${{ always() && inputs.run-tests && env.SHARDED == 'false' }}
+        if: ${{ always() && env.RUN_TESTS == 'true' && env.SHARDED == 'false' }}
         id: probe
         run: |
           if [ -f coverage/coverage-summary.json ]; then
@@ -497,7 +508,7 @@ jobs:
         # coverage-fail-under=0 disables the check (the default) so a brand-new
         # project doesn't fail out of the box. Only runs when an istanbul
         # json-summary report exists (vitest v8 / jest / c8).
-        if: ${{ inputs.run-tests && env.SHARDED == 'false' && inputs.coverage-fail-under != '0' && steps.probe.outputs.has_coverage == 'true' }}
+        if: ${{ env.RUN_TESTS == 'true' && env.SHARDED == 'false' && inputs.coverage-fail-under != '0' && steps.probe.outputs.has_coverage == 'true' }}
         env:
           COVERAGE_FAIL_UNDER: ${{ inputs.coverage-fail-under }}
         run: |
@@ -506,7 +517,7 @@ jobs:
           awk -v got="$pct" -v need="$COVERAGE_FAIL_UNDER" \
             'BEGIN { if (got+0 < need+0) { printf "::error::coverage %.1f%% below threshold %s%%\n", got, need; exit 1 } }'
       - name: Enforce coverage threshold (missing report)
-        if: ${{ inputs.run-tests && env.SHARDED == 'false' && inputs.coverage-fail-under != '0' && steps.probe.outputs.has_coverage == 'false' }}
+        if: ${{ env.RUN_TESTS == 'true' && env.SHARDED == 'false' && inputs.coverage-fail-under != '0' && steps.probe.outputs.has_coverage == 'false' }}
         env:
           COVERAGE_FAIL_UNDER: ${{ inputs.coverage-fail-under }}
         run: |
@@ -516,7 +527,7 @@ jobs:
         # Upload if a coverage report was generated (istanbul json-summary writes
         # to coverage/). Not an error if absent — the project may not have
         # coverage configured.
-        if: ${{ inputs.run-tests && env.SHARDED == 'false' && steps.probe.outputs.has_coverage == 'true' }}
+        if: ${{ env.RUN_TESTS == 'true' && env.SHARDED == 'false' && steps.probe.outputs.has_coverage == 'true' }}
         continue-on-error: true  # reporting only; a Codecov outage must not fail CI
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
@@ -528,7 +539,7 @@ jobs:
         # Enabled when the test runner emits JUnit XML — configure it in your
         # project (vitest: --reporter=junit --outputFile=./test-results/junit.xml;
         # jest: jest-junit). Uploaded even on test failure (the point of Analytics).
-        if: ${{ inputs.run-tests && env.SHARDED == 'false' && !cancelled() && steps.probe.outputs.has_junit == 'true' }}
+        if: ${{ env.RUN_TESTS == 'true' && env.SHARDED == 'false' && !cancelled() && steps.probe.outputs.has_junit == 'true' }}
         continue-on-error: true  # reporting only; a Codecov outage must not fail CI
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
@@ -569,7 +580,13 @@ jobs:
   # turns it into a red required check.
   test-shard:
     needs: shard-plan
-    if: ${{ !cancelled() && inputs.run-tests && fromJSON(inputs.test-shards) > 1 && (needs.shard-plan.result == 'success' || inputs.test-shard-matrix != '') }}
+    if: >-
+      ${{ !cancelled() && inputs.run-tests && fromJSON(inputs.test-shards) > 1 &&
+      (needs.shard-plan.result == 'success' || inputs.test-shard-matrix != '') &&
+      !(github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'github-actions[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'release-please--')) }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
     permissions:
@@ -700,7 +717,12 @@ jobs:
   # shard sees the whole codebase).
   test-merge:
     needs: test-shard
-    if: ${{ always() && inputs.run-tests && fromJSON(inputs.test-shards) > 1 }}
+    if: >-
+      ${{ always() && inputs.run-tests && fromJSON(inputs.test-shards) > 1 &&
+      !(github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'github-actions[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'release-please--')) }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 5
     permissions:

@@ -100,6 +100,13 @@ jobs:
   type-and-test:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 15
+    env:
+      # run-tests, except on a release-please pull request (README.md, "Release pull requests").
+      RUN_TESTS: >-
+        ${{ inputs.run-tests && !(github.event_name == 'pull_request' &&
+        github.event.pull_request.user.login == 'github-actions[bot]' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.head_ref, 'release-please--')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -231,7 +238,7 @@ jobs:
             fi
           fi
       - name: Run tests with coverage
-        if: ${{ inputs.run-tests }}
+        if: ${{ env.RUN_TESTS == 'true' }}
         env:
           COVERAGE_SOURCE: ${{ inputs.coverage-source }}
           COVERAGE_FAIL_UNDER: ${{ inputs.coverage-fail-under }}
@@ -260,7 +267,7 @@ jobs:
                 --cov-fail-under="$COVERAGE_FAIL_UNDER"
           fi
       - name: Upload coverage reports to Codecov
-        if: ${{ inputs.run-tests }}
+        if: ${{ env.RUN_TESTS == 'true' }}
         continue-on-error: true  # reporting only; a Codecov outage must not fail CI
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
@@ -269,7 +276,7 @@ jobs:
       - name: Upload test results to Codecov (Test Analytics)
         # Upload even when tests FAIL — that is the point of Test Analytics — but
         # skip cleanly when there is no junit.xml (e.g. a lint-only repo with no pytest).
-        if: ${{ !cancelled() && inputs.run-tests && hashFiles('junit.xml') != '' }}
+        if: ${{ !cancelled() && env.RUN_TESTS == 'true' && hashFiles('junit.xml') != '' }}
         continue-on-error: true  # reporting only; a Codecov outage must not fail CI
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:

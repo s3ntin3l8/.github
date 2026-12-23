@@ -135,6 +135,13 @@ concurrency:
 # there is deliberately no command-string input.
 jobs:
   visual-check:
+    # Skipped on a release-please pull request (README.md, "Release pull requests"). publish, deploy and health
+    # run on always(), so each repeats the condition.
+    if: >-
+      ${{ !(github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'github-actions[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'release-please--')) }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     # A job that calls a reusable workflow cannot set continue-on-error itself, so "advisory" lives here.
@@ -390,7 +397,13 @@ jobs:
   # files; publish.sh refuses anything else).
   publish:
     needs: visual-check
-    if: ${{ always() && !cancelled() && inputs.pages && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    if: >-
+      ${{ always() && !cancelled() && inputs.pages &&
+      (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+      !(github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'github-actions[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'release-please--')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -431,7 +444,12 @@ jobs:
   # carries both reports. Its own job, so that only it gets the OIDC token and the Pages environment.
   deploy:
     needs: publish
-    if: ${{ always() && !cancelled() && needs.publish.outputs.deploy == 'true' }}
+    if: >-
+      ${{ always() && !cancelled() && needs.publish.outputs.deploy == 'true' &&
+      !(github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'github-actions[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'release-please--')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30 # deploy-pages may take 10, twice
     concurrency:
@@ -522,7 +540,12 @@ jobs:
   # from here: whether it is required is the consumer's decision.
   health:
     needs: visual-check
-    if: ${{ always() && !cancelled() && inputs.health-gate }}
+    if: >-
+      ${{ always() && !cancelled() && inputs.health-gate &&
+      !(github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'github-actions[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'release-please--')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
