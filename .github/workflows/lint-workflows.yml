@@ -119,3 +119,8 @@ jobs:
 
       - name: Run the visual report pages harness
         run: bash scripts/test-visual-report-pages.sh
+
+      # A workflow_run caller only runs from a consumer's default branch, so no canary covers this path end to end.
+      # Same PyYAML venv as above.
+      - name: Run the visual report deploy harness
+        run: PATH="$RUNNER_TEMP/venv/bin:$PATH" bash scripts/test-visual-report-deploy.sh
