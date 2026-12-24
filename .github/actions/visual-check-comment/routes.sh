@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # comment.sh's MODE=routes: which scenes a pull request's check has to render (visual-check.yml's `narrow-prs`).
-# The answer is the output `routes`: the scenes of the PR's visual-expect plus SMOKE_ROUTES (and the serial scenes
-# before any serial one among them), or empty, which renders every scene. Empty is the answer to every doubt, since a
-# scene left out is only checked after the merge.
+# The answer is the output `routes`: the scenes of the PR's visual-expect plus SMOKE_ROUTES, plus those whose files
+# the PR changes per visual/covers.json (and the serial scenes before any serial one among them), or empty, which
+# renders every scene. Empty is the answer to every doubt, since a scene left out is only checked after the merge.
 # Sourced by comment.sh, after expect.sh. Runs in the checkout of the PR's head.
 
 # The same matching as visual-kit's `--routes`: a scene name, or a path that matches itself and everything below it.
@@ -26,6 +26,7 @@ plain() { printf '%s' "$1" | tr -cd 'A-Za-z0-9._/-' | cut -c1-80; }
 routes() {
   local config=visual/scenes.json extra scenes found tmp source line word rc entry names routes="" selected="" smoke=0 n
   local checked serial name pending="" earlier=""
+  local covers=visual/covers.json entries kind value known=0 covered=()
   out() { if [ -n "${GITHUB_OUTPUT:-}" ]; then printf '%s\n' "$1" >> "$GITHUB_OUTPUT"; fi; }
   note() { say "$1"; printf '%s\n' "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
   all() { note "Rendering all scenes: $1."; }
@@ -39,6 +40,8 @@ routes() {
   extra=$(jq -r '((.baseHarness // []) + (.cacheKeyFiles // []))[]' "$config") || { all "$config is unreadable"; return 0; }
   local paths=(visual/scenes.json visual/hooks.mjs visual/host-hooks.sh visual/Dockerfile)
   while IFS= read -r entry; do [ -z "$entry" ] || paths+=("$entry"); done <<< "$extra"
+  # Only says what to render, so it is no part of the harness, even under a listed directory.
+  paths+=(":(exclude)$covers")
   rc=0
   git diff --quiet "$BASE_SHA" HEAD -- "${paths[@]}" || rc=$?
   [ "$rc" -ne 1 ] || { all "the pull request changes the render harness"; return 0; }
@@ -82,6 +85,46 @@ routes() {
     smoke=1
   done < <(printf '%s\n' "${SMOKE_ROUTES:-}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
 
+  # visual/covers.json ({"<scene>": ["<path pattern>", ...]}): a scene is rendered too when the PR changes a file one of
+  # its patterns matches. Its names and patterns are the PR's: printed through `plain`, given to git only as a pathspec.
+  if [ -e "$covers" ] || [ -L "$covers" ]; then
+    # One "s<TAB>name" line per scene, then a "p<TAB>pattern" line each. A control character would split a line: it
+    # makes a name unknown and a pattern empty.
+    entries=$(jq -rs 'if length == 1 and (.[0] | type == "object" and all(.[]; type == "array" and all(.[]; type == "string")))
+      then .[0] | to_entries[] | "s\t\(.key | gsub("[[:cntrl:]]"; "?"))", (.value[] | "p\t\(if test("[[:cntrl:]]") then "" else . end)")
+      else error("shape") end' "$covers" 2>/dev/null) || { all "$covers is not a JSON object of scene names with pattern lists"; return 0; }
+    while IFS= read -r entry; do
+      [ -n "$entry" ] || continue
+      kind=${entry%%$'\t'*}
+      value=${entry#*$'\t'}
+      if [ "$kind" = s ]; then
+        name=$value
+        known=1
+        if ! grep -qxF -- "$name" <<< "$(cut -f1 <<< "$scenes")"; then
+          echo "::warning::$covers: '$(plain "$name")' is not a check scene in $config; ignored."
+          known=0
+        fi
+        continue
+      fi
+      [ "$known" = 1 ] || continue
+      if [ -z "$value" ] || [[ "$value" == /* ]] || [[ "$value" == *..* ]]; then
+        echo "::warning::$covers: pattern '$(plain "$value")' of '$(plain "$name")' is empty, absolute or contains '..'; ignored."
+        continue
+      fi
+      ! grep -qxF -- "$name" <<< "$selected" || continue
+      # git's own matching: `*` stays within a directory, `**/` does not; a deleted or renamed file has its old path.
+      rc=0
+      git diff --quiet --no-renames "$BASE_SHA" HEAD -- ":(glob)$value" 2>/dev/null || rc=$?
+      [ "$rc" -ne 0 ] || continue
+      [ "$rc" -eq 1 ] || { all "a pattern of $covers could not be compared with the fork point"; return 0; }
+      # A comma would split it in ROUTES.
+      [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { all "the scene \`$(plain "$name")\` of $covers cannot be named in ROUTES"; return 0; }
+      add "$name"
+      selected="$selected$name"$'\n'
+      covered+=("$name")
+    done <<< "$entries"
+  fi
+
   [ -n "$routes" ] || { all "the visual-expect of $source expects no change and smoke-routes selects nothing"; return 0; }
   # visual-kit renders `serial` scenes one at a time, in scene order, against the same demo. A selected one may
   # read what an earlier one wrote, as it did in the full base render, so every serial scene before it runs too.
@@ -107,11 +150,15 @@ routes() {
   n=$(printf '%s' "$selected" | sed '/^$/d' | sort -u | wc -l | tr -d ' ')
   local reason="the visual-expect of $source" also=""
   [ "$smoke" = 0 ] || reason="$reason + smoke"
+  if [ "${#covered[@]}" -gt 0 ]; then
+    also=" + ${#covered[@]} scene(s) of changed files ($(for name in "${covered[@]}"; do plain "$name"; done | paste -sd, - | sed 's/,/, /g'))"
+  fi
   if [ "${#added[@]}" -gt 0 ]; then
-    also=" + ${#added[@]} earlier serial scene(s) ($(printf '%s\n' "${added[@]}" | paste -sd, - | sed 's/,/, /g'))"
+    also="$also + ${#added[@]} earlier serial scene(s) ($(printf '%s\n' "${added[@]}" | paste -sd, - | sed 's/,/, /g'))"
   fi
   note "Narrowed to $n scene(s) from $reason$also: ROUTES=$routes"
-  [ -z "$also" ] || reason="$reason + earlier serial scenes"
+  [ "${#covered[@]}" -eq 0 ] || reason="$reason + changed files"
+  [ "${#added[@]}" -eq 0 ] || reason="$reason + earlier serial scenes"
   out "routes=$routes"
   out "reason=$reason"
 }

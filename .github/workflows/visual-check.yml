@@ -25,10 +25,11 @@ on:
       narrow-prs:
         description: >-
           Render only part of the scenes on a pull request: the ones its `<!-- visual-expect: ... -->` names (PR body,
-          else the issues it closes) plus `smoke-routes`, plus every `serial` scene before a `serial` one among them.
-          Every scene is rendered when there is no marker, when a name in it is not a check scene of visual/scenes.json,
-          when the PR changes the render harness, or for a fork's PR. Ignored when `routes` is set; pushes always render
-          everything. Use it with `drift-check`, which catches after the merge what a narrowed check left out. visual-kit
+          else the issues it closes) plus `smoke-routes`, plus those whose files the PR changes according to the optional
+          visual/covers.json ({"<scene name>": ["<git glob path pattern>", ...]}), plus every `serial` scene before a
+          `serial` one among them. Every scene is rendered when there is no marker, when a name in it is not a check
+          scene of visual/scenes.json, when visual/covers.json is not JSON of that shape, when the PR changes the render
+          harness, or for a fork's PR. Ignored when `routes` is set; pushes always render everything. Use it with `drift-check`, which catches after the merge what a narrowed check left out. visual-kit
           0.8.0 or newer reuses a cached full base render.
         required: false
         type: boolean
@@ -257,6 +258,8 @@ jobs:
             mapfile -t extra < <(jq -r '((.baseHarness // []) + (.cacheKeyFiles // []))[]' visual/scenes.json)
           fi
           paths=(visual/scenes.json visual/hooks.mjs visual/host-hooks.sh visual/Dockerfile "${extra[@]}")
+          # visual/covers.json only picks a narrowed check's scenes, so it is left out even under a listed directory.
+          paths+=(':(exclude)visual/covers.json')
           harness=$(git ls-files -s -- "${paths[@]}" | sha256sum | cut -c1-16)
           # drift-check: a change to any of those misses the earlier commit's render however long ago that one ran,
           # so it renders both sides (below) instead of going unchecked. A diff that fails counts as a change.
