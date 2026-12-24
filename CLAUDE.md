@@ -79,6 +79,7 @@ When you change what permissions a workflow needs, update the per-workflow
 | `hermes-review` | `contents: read` (all `gh` calls use the Hermes App token) |
 | `visual-refresh` | `contents: write`, `pull-requests: write`, `actions: write` (self-approves its own bot-branch runs) |
 | `visual-check` | `contents: read`, `pull-requests: write` (the optional `health` job: `contents: read`; with `pages: true` the caller also grants `contents: write`, `pages: write`, `id-token: write` for the `publish` and `deploy` jobs) |
+| `visual-report-deploy` | `contents: read`, `pages: write`, `id-token: write` |
 
 ## Hermes reviews this repo's own PRs
 
@@ -96,7 +97,7 @@ comment only works once the caller is on `main`.
   `repo-settings-audit.yml` are this repo's own callers/jobs, not reusable): `ci-python`,
   `ci-node`, `ci-go`, `ci-tauri`, `docker-publish`, `codeql`, `release-please`,
   `ghcr-cleanup`, `actions-cache-prune`, `dependency-review`, `rerun-unacquired-jobs`,
-  `visual-check`, `visual-refresh`.
+  `visual-check`, `visual-report-deploy`, `visual-refresh`.
 - `blueprints/python/` — files to **copy into** a new project (Makefile,
   `pre-commit.yaml`, `pyproject.toml`, README template). These are parallel copies of
   what the **[`python-backend-template`](https://github.com/s3ntin3l8/python-backend-template)**
