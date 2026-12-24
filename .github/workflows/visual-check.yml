@@ -512,6 +512,7 @@ jobs:
       contents: read # fetch refs/visual-reports/site
       pages: write # deploy the site
       id-token: write # deploy-pages proves the deployment's origin with an OIDC token
+    # `./` is this repository at the commit the caller loaded, not the caller's repository.
     uses: ./.github/workflows/visual-report-deploy.yml # zizmor: ignore[self-repository] actionlint does not know `$/`
     with:
       state-ref: ${{ needs.publish.outputs.state-ref }}

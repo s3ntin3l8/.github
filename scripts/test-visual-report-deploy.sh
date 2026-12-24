@@ -37,10 +37,17 @@ assert set(caller["with"]) <= set(inputs(deploy))
 assert caller["permissions"] == job["permissions"]
 # The documented caller: same group as visual-check's own deploy job, and it grants what the job needs.
 readme = open(f"{root}/README.md").read()
-example = next(b for b in re.findall(r"```yaml\n(.*?)```", readme, re.S) if "visual-report-deploy.yml@main" in b)
-example = yaml.safe_load(example)
+blocks = re.findall(r"```yaml\n(.*?)```", readme, re.S)
+example = yaml.safe_load(next(b for b in blocks if "visual-report-deploy.yml@main" in b))
 assert example["concurrency"]["group"].startswith(caller["concurrency"]["group"] + "${{")
 assert example["jobs"]["pages"]["permissions"] == job["permissions"]
+# It finds the visual check by its `name:`, so the two documented callers have to agree.
+visual = yaml.safe_load(next(b for b in blocks if "visual-check.yml@main" in b))
+assert example[True]["workflow_run"]["workflows"] == [visual["name"]]
+# A run that published nothing (skipped, or a fork's) neither deploys nor shares the group of the waiting deploys.
+run = "github.event.workflow_run."
+assert example["jobs"]["pages"]["if"] == "${{ " + run + "conclusion != 'skipped' && " + run + "head_repository.full_name == github.repository }}"
+assert "(" + run + "conclusion == 'skipped' || " + run + "head_repository.full_name != github.repository) && format(" in example["concurrency"]["group"]
 PY
 PASS=$((PASS + 1))
 

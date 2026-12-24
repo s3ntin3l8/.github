@@ -356,6 +356,7 @@ Renders a repo's touched routes on the merge base and on the PR in the pinned [v
 - **Expects:** Docker (present on `ubuntu-latest`) and a demo that boots in a clean checkout. The comment step is skipped for fork PRs (read-only token). Call it from a `pull_request` workflow: a run triggered by `issue_comment` checks out the default branch, so it would compare `main` with itself and report nothing changed.
 
 ```yaml
+name: Visual check   # Visual-Report-Deploy's caller finds this workflow by its name
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -381,7 +382,7 @@ Deploys the report site that Visual-Check's `publish` job keeps under `refs/visu
 - **Setup:** add the caller below on the default branch and set `pages-deploy: false` on the Visual-Check caller. One without the other either deploys nothing or keeps the cancelled checks.
 - **Caller permissions (required):** `contents: read`, `pages: write`, `id-token: write`. The `github-pages` environment must let the default branch deploy.
 - **Inputs:** `state-ref` (default `refs/visual-reports/site`), `url` (default empty = the site's root; the URL shown on the deployment).
-- **`concurrency` belongs in the caller,** exactly as below. A skipped Visual-Check run (a draft, a release pull request) published nothing, and gets a group of its own so that it never replaces a waiting deploy.
+- **`concurrency` belongs in the caller,** exactly as below. A skipped Visual-Check run (a draft, a release pull request) or one of a fork's pull request published nothing: it deploys nothing, and gets a group of its own so that it never replaces a waiting deploy.
 - A replaced run still shows as cancelled in the Actions list and on the default branch's commit. It needs no re-run.
 - With no report published yet, it does nothing and succeeds.
 
@@ -394,14 +395,14 @@ on:
     types: [completed]
 
 concurrency:
-  group: visual-report-pages${{ github.event.workflow_run.conclusion == 'skipped' && format('-skipped-{0}', github.run_id) || '' }}
+  group: visual-report-pages${{ (github.event.workflow_run.conclusion == 'skipped' || github.event.workflow_run.head_repository.full_name != github.repository) && format('-skipped-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 permissions: {}
 
 jobs:
   pages:
-    if: ${{ github.event.workflow_run.conclusion != 'skipped' }}
+    if: ${{ github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.head_repository.full_name == github.repository }}
     permissions:
       contents: read
       pages: write
