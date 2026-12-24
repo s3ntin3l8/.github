@@ -23,6 +23,11 @@ on:
         required: false
         type: string
         default: '/Applications/Xcode_16.4.app/Contents/Developer'
+      ios-runner:
+        description: "Runner label for the iOS job (default: 'macos-15'). The Xcode path in xcode-version must exist on this image."
+        required: false
+        type: string
+        default: 'macos-15'
       ios-destination:
         description: "xcodebuild test destination (default: 'platform=iOS Simulator,name=iPhone 16')"
         required: false
@@ -125,7 +130,7 @@ jobs:
   test-ios:
     name: iOS (Build & Test)
     if: ${{ inputs.run-ios }}
-    runs-on: macos-15
+    runs-on: ${{ inputs.ios-runner }}
     # 30 minutes for the build and tests, plus room for the Resolve step's
     # worst case (an iOS platform download, capped at 20 minutes).
     timeout-minutes: 50
@@ -183,8 +188,8 @@ jobs:
             exit 1
           fi
 
-      # A macos-15 runner sometimes comes up with no iOS Simulator device for the
-      # selected Xcode: xcodebuild then lists only the "Any iOS Simulator Device"
+      # A hosted macOS runner sometimes comes up with no iOS Simulator device for
+      # the selected Xcode: xcodebuild then lists only the "Any iOS Simulator Device"
       # placeholder and exits 70 before building. Make sure a runtime and an iPhone
       # device exist, and fall back from the requested name to a device id.
       - name: Resolve iOS Simulator destination
