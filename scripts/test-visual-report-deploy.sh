@@ -55,10 +55,36 @@ PASS=$((PASS + 1))
 REF=refs/visual-reports/site
 git init -q --bare "$TMP/remote.git"
 
+# Fakes on PATH: no waiting between attempts, a three-minute limit that takes one second, and a git whose first $STALL
+# calls of the subcommand $STALL_ON hang the way a stalled connection does.
+mkdir "$TMP/bin"
+REAL_GIT=$(command -v git) REAL_SLEEP=$(command -v sleep) REAL_TIMEOUT=$(command -v timeout)
+export REAL_GIT REAL_SLEEP REAL_TIMEOUT CALLS="$TMP/calls" STALL=0 STALL_ON=""
+printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/sleep"
+cat > "$TMP/bin/timeout" <<'SH'
+#!/bin/sh
+[ "$1 $2 $3" = "-k 10 180" ] || { echo "unexpected limit: $1 $2 $3"; exit 99; }
+shift 3
+exec "$REAL_TIMEOUT" -k 1 1 "$@"
+SH
+cat > "$TMP/bin/git" <<'SH'
+#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "$STALL_ON" ]; then
+    echo x >> "$CALLS"
+    # A killed git leaves its lock behind.
+    [ "$(wc -l < "$CALLS")" -gt "$STALL" ] || { touch state/.git/shallow.lock; exec "$REAL_SLEEP" 30; }
+  fi
+done
+exec "$REAL_GIT" "$@"
+SH
+chmod +x "$TMP/bin/"*
+
 # run <remote>: the step in a fresh directory; sets rc, out (the log) and found.
 run() {
+  : > "$CALLS"
   rm -rf "$TMP/work"; mkdir "$TMP/work"; : > "$TMP/output"
-  out=$(cd "$TMP/work" && GITHUB_OUTPUT="$TMP/output" GH_TOKEN=token REMOTE="$1" STATE_REF="$REF" bash "$TMP/fetch.sh" 2>&1); rc=$?
+  out=$(cd "$TMP/work" && PATH="$TMP/bin:$PATH" GITHUB_OUTPUT="$TMP/output" GH_TOKEN=token REMOTE="$1" STATE_REF="$REF" bash "$TMP/fetch.sh" 2>&1); rc=$?
   found=$(sed -n 's/^found=//p' "$TMP/output")
 }
 # publish <slot>: rewrites the ref as one parentless commit, the way publish.sh does.
@@ -80,6 +106,7 @@ ok "no report yet: says so" "$(grep -c '^::notice::.*no report to deploy' <<<"$o
 run "$TMP/missing.git"
 ok "an unreadable remote fails" "$rc" 1
 ok "an unreadable remote is not 'no report'" "$found" ""
+ok "an unreadable remote is tried three times" "$(grep -c 'attempt . failed' <<<"$out")" 3
 
 publish pr-1; publish pr-2
 run "$TMP/remote.git"
@@ -87,6 +114,16 @@ ok "a site: succeeds" "$rc" 0
 ok "a site: deploys" "$found" true
 ok "one deploy carries every published report" "$(cat "$TMP/work/site/pr-1/index.html" "$TMP/work/site/pr-2/index.html" 2>&1 | xargs)" "pr-1 pr-2"
 ok "keeps .nojekyll" "$([ -f "$TMP/work/site/.nojekyll" ] && echo yes)" yes
+
+for on in ls-remote fetch; do
+  STALL_ON=$on STALL=2 run "$TMP/remote.git"
+  ok "$on stalls twice: succeeds" "$rc" 0
+  ok "$on stalls twice: deploys the site" "$found $(cat "$TMP/work/site/pr-2/index.html" 2>&1)" "true pr-2"
+  ok "$on stalls twice: says so" "$(grep -c "^git $on: attempt . failed (exit code 124" <<<"$out")" 2
+  STALL_ON=$on STALL=3 run "$TMP/remote.git"
+  ok "$on keeps stalling: fails" "$([ "$rc" != 0 ] && echo yes)" yes
+  ok "$on keeps stalling: deploys nothing" "$found" ""
+done
 
 echo "visual-report-deploy: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

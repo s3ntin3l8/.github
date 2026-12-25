@@ -50,9 +50,21 @@ jobs:
           git init -q state && mkdir site
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           echo "::add-mask::$auth"
-          remote() { git -C state -c "http.extraHeader=AUTHORIZATION: basic $auth" "$@"; }
+          # A connection can stall without an error, and every later deploy waits for this one: limit each attempt. A
+          # healthy fetch of a large site takes over a minute.
+          remote() {
+            local try rc
+            for try in 1 2 3; do
+              rc=0; timeout -k 10 180 git -C state -c "http.extraHeader=AUTHORIZATION: basic $auth" "$@" || rc=$?
+              case "$rc" in 0|2) return "$rc" ;; esac
+              echo "git $1: attempt $try failed (exit code $rc; 124 or 137 = no answer in 3 minutes)"
+              [ "$try" = 3 ] || sleep $((try * 5))
+              rm -f state/.git/*.lock # a killed git leaves its lock, which would fail the next attempt
+            done
+            return "$rc"
+          }
           # 2 = the remote answered and has no such ref: no report was ever published. Any other failure is an error.
-          rc=0; remote ls-remote --exit-code "$REMOTE" "$STATE_REF" > /dev/null || rc=$?
+          rc=0; remote ls-remote --exit-code "$REMOTE" "$STATE_REF" || rc=$?
           if [ "$rc" = 2 ]; then
             echo "::notice::$STATE_REF does not exist yet: no report to deploy."
             echo "found=false" >> "$GITHUB_OUTPUT"
