@@ -59,6 +59,7 @@ jobs:
               case "$rc" in 0|2) return "$rc" ;; esac
               echo "git $1: attempt $try failed (exit code $rc; 124 or 137 = no answer in 3 minutes)"
               [ "$try" = 3 ] || sleep $((try * 5))
+              rm -f state/.git/*.lock # a killed git leaves its lock, which would fail the next attempt
             done
             return "$rc"
           }

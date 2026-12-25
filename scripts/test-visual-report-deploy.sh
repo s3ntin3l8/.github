@@ -72,7 +72,8 @@ cat > "$TMP/bin/git" <<'SH'
 for a in "$@"; do
   if [ "$a" = "$STALL_ON" ]; then
     echo x >> "$CALLS"
-    [ "$(wc -l < "$CALLS")" -gt "$STALL" ] || exec "$REAL_SLEEP" 30
+    # A killed git leaves its lock behind.
+    [ "$(wc -l < "$CALLS")" -gt "$STALL" ] || { touch state/.git/shallow.lock; exec "$REAL_SLEEP" 30; }
   fi
 done
 exec "$REAL_GIT" "$@"
