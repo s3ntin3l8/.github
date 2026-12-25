@@ -1,0 +1,13 @@
+name: zz canary
+on:
+  push: {branches: [test/queue-max]}
+  pull_request:
+concurrency:
+  group: zz-canary-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions: {contents: read}
+jobs:
+  visual:
+    permissions: {contents: write, pages: write, id-token: write, pull-requests: write}
+    uses: ./.github/workflows/visual-check.yml
+    with: {health-gate: true, pages: false, drift-check: false}

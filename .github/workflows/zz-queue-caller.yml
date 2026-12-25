@@ -1,7 +1,0 @@
-name: zz queue caller
-on: {push: {branches: [test/queue-max]}}
-permissions: {contents: read}
-jobs:
-  v:
-    uses: ./.github/workflows/zz-queue-called.yml
-    with: {push: "${{ !startsWith(github.event.head_commit.message, 'test: pr') }}"}

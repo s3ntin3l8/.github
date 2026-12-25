@@ -1,0 +1,632 @@
+name: Visual check
+
+# Renders a repo's touched routes on the merge base and on the PR, diffs them, and reports. A pull request is
+# checked out at its head, not GitHub's merge commit, so the merge base is its fork point.
+# The mechanics live in s3ntin3l8/visual-kit (the repo's `make visual-check`, see its CONTRACT.md);
+# this workflow only provides the runner, the history the base needs, the artifact and one sticky
+# PR comment. Advisory by design: the job reports, it does not gate. On a push to the default branch (drift-check) it
+# checks the commit against the last one whose render a drift run filed (else the push's parent), and a separate
+# `drift` job goes red on a change that none of the PRs merged in between showed or declared.
+on:
+  workflow_call:
+    inputs:
+      target:
+        description: >-
+          Make target that runs the check. It receives BASE=origin/<base branch> (and ROUTES= when set)
+          and must leave its report in `report-path`.
+        required: false
+        type: string
+        default: 'visual-check'
+      routes:
+        description: Comma-separated scene names or paths to check (empty = every scene tagged `check`).
+        required: false
+        type: string
+        default: ''
+      narrow-prs:
+        description: >-
+          Render only part of the scenes on a pull request: the ones its `<!-- visual-expect: ... -->` names (PR body,
+          else the issues it closes) plus `smoke-routes`, plus those whose files the PR changes according to the optional
+          visual/covers.json ({"<scene name>": ["<git glob path pattern>", ...]}), plus every `serial` scene before a
+          `serial` one among them. Every scene is rendered when there is no marker, when a name in it is not a check
+          scene of visual/scenes.json, when visual/covers.json is not JSON of that shape, when the PR changes the render
+          harness, or for a fork's PR. Ignored when `routes` is set; pushes always render everything. Use it with `drift-check`, which catches after the merge what a narrowed check left out. visual-kit
+          0.8.0 or newer reuses a cached full base render.
+        required: false
+        type: boolean
+        default: false
+      smoke-routes:
+        description: >-
+          `narrow-prs` only: comma-separated scene names or paths that every narrowed check renders (the busiest pages).
+        required: false
+        type: string
+        default: ''
+      report-path:
+        description: >-
+          Folder the target writes the report to (index.html, summary.md), relative to the repo root. Keep it
+          visual-kit's `<out>/report`: drift-check finds visual-kit's `cached-head` marker in its parent folder, and
+          without it never saves a commit's render.
+        required: false
+        type: string
+        default: 'visual/.out/check/report'
+      python-version:
+        description: Python for the demo (empty = not installed). Installed with actions/setup-python before the setup hook.
+        required: false
+        type: string
+        default: ''
+      node-version:
+        description: Node for the demo's frontend (empty = not installed). Installed with actions/setup-node before the setup hook.
+        required: false
+        type: string
+        default: ''
+      blocking:
+        description: >-
+          Advisory by default: the job never turns the caller's check red (a broken demo shows as a comment
+          saying there is no report). Set true to let a failure fail the check, e.g. once the repo trusts it.
+        required: false
+        type: boolean
+        default: false
+      health-gate:
+        description: >-
+          Also publish a separate `health` job (shown as `<caller job> / health`) that goes red when the PR adds a
+          console error or a serious/critical axe node (visual-kit's `--fail-on-health`). Needs visual-kit 0.3.0 or
+          newer. Pixel results stay advisory, and this workflow never marks the check required.
+        required: false
+        type: boolean
+        default: false
+      base-cache:
+        description: >-
+          Keep the merge base's render in the Actions cache (keyed on the merge-base commit and the harness the
+          base is rendered with), so a later run on the same base renders only the PR. visual-kit checks its own
+          cache key on top (image, scenes.json, hooks, harness), so a stale entry is never reused. Call this workflow
+          on `push` to the default branch as well to render each new base once, before the pull requests need it.
+        required: false
+        type: boolean
+        default: true
+      drift-check:
+        description: >-
+          On a push to the default branch, check the commit against the last rendered one (the newest commit a drift
+          run filed a render for; else the push's parent) instead of itself and flag a changed scene that no PR merged
+          in between showed in its own visual check or declared in its `visual-expect`: a `drift` job
+          (`<caller job> / drift`) goes red and the newest of those PRs gets a comment. Needs visual-kit 0.6.0 or
+          newer (`CACHE_HEAD`) and `base-cache`: each push then renders only its own commit and reuses the earlier
+          render. Off by default: with an older visual-kit nothing files a commit's render under its own key, so every
+          push and every PR branching from the tip would render two sides instead of one.
+        required: false
+        type: boolean
+        default: false
+      drift-on-miss:
+        description: >-
+          drift-check only: what a push does when the render of the commit it is compared with (the last rendered one,
+          else its parent) is not cached. A commit that changes what the
+          render is keyed on (scenes.json, hooks, Dockerfile, baseHarness, cacheKeyFiles) always renders both sides,
+          since it can never hit. Otherwise, by default, it renders its own
+          commit alone (once, so later runs find that render sooner) and reports drift as not checked. Set true to
+          render that commit too and judge drift, at about twice the time.
+        required: false
+        type: boolean
+        default: false
+      pages:
+        description: >-
+          Publish each report to the repository's GitHub Pages site (`pr-<n>/`, `main/`) and put a link plus small
+          base / head / diff images of the changed shots into the sticky comment. Needs Pages enabled with the source
+          "GitHub Actions" (a source branch `visual-reports` still works, but every clone downloads it), and the caller
+          to grant `contents: write`, `pages: write` and `id-token: write` (only the publish and deploy jobs use them;
+          the job that runs the PR's code keeps a read-only token).
+          A fork's pull request is never published.
+        required: false
+        type: boolean
+        default: false
+      pages-deploy:
+        description: >-
+          `pages` only: deploy the site from this run. Set it to `false` when the repository deploys from its own
+          `workflow_run` workflow (visual-report-deploy.yml), so that a deploy dropped for a newer one is not a
+          `cancelled` check on the pull request.
+        required: false
+        type: boolean
+        default: true
+      timeout-minutes:
+        required: false
+        type: number
+        default: 30
+      retention-days:
+        description: How long the report artifact is kept.
+        required: false
+        type: number
+        default: 14
+
+# One run per PR: a push while the previous check still renders cancels it, so two runs never race to post the
+# sticky comment. The group name is deliberately not the caller's (`<workflow>-<ref>`): the same name in both
+# would make the called run cancel its own caller. All pushes to one branch share a group too: a running check always
+# finishes, the others wait their turn (`queue: max`), and one whose commit is no longer the branch's tip by then ends
+# green without rendering (the `newest` job). With the default queue GitHub would cancel it, which looks like a failure
+# on the commit. Merges in a row would otherwise each take a full render from the shared pool of jobs, while a PR that
+# branches from a skipped commit renders that base itself on a cache miss. drift-check loses nothing: it compares with the
+# last commit that was rendered, not with the parent. `-push` keeps a manual or scheduled run on the branch from
+# cancelling a push's check. A re-run of a push run gets a group of its own: it checks an older commit, on request, so it
+# neither waits for the pushes nor is skipped. GitHub rejects `queue: max` with `cancel-in-progress: true`, so the two
+# expressions must stay opposites.
+concurrency:
+  group: visual-check-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}${{ github.event_name == 'push' && (github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '-push') || '' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+  queue: ${{ github.event_name == 'push' && 'max' || 'single' }}
+
+# Dependencies the demo needs are installed by `.github/visual-setup.sh` when the repo has one
+# (reviewable and version-controlled, same convention hook as ci-go's `.github/ci-prebuild.sh`):
+# there is deliberately no command-string input.
+jobs:
+  # A push whose turn comes after a newer one landed has nothing to do: the newest commit's run checks everything since
+  # the last render. `superseded` stays empty when that cannot be told (a failed lookup), and the check then runs.
+  newest:
+    if: ${{ github.event_name == 'push' && github.run_attempt == 1 && startsWith(github.ref, 'refs/heads/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # read the branch's tip
+    outputs:
+      superseded: ${{ steps.tip.outputs.superseded }}
+    steps:
+      - name: Look for a newer commit
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/${GITHUB_REF#refs/heads/}" --jq '.object.sha') || tip=""
+          if ! [[ "$tip" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning::Could not read the tip of $GITHUB_REF_NAME: checking this commit."
+          elif [ "$tip" = "$GITHUB_SHA" ]; then
+            echo "This is the newest commit on $GITHUB_REF_NAME."
+          else
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            echo "Skipped: \`${tip:0:7}\` is newer on \`$GITHUB_REF_NAME\`, and its run checks this commit's changes too." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  visual-check:
+    needs: newest
+    # Skipped for a superseded push (above) and on a release-please pull request (README.md, "Release pull requests").
+    # publish, deploy, drift and health run on always(), so each repeats the conditions that apply to it.
+    if: >-
+      ${{ !cancelled() && needs.newest.outputs.superseded != 'true' && !(github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'github-actions[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'release-please--')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    # A job that calls a reusable workflow cannot set continue-on-error itself, so "advisory" lives here.
+    continue-on-error: ${{ !inputs.blocking }}
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      drift: ${{ steps.drift.outputs.drift }}
+      drift-judged: ${{ steps.drift.outputs.judged }}
+      drift-scenes: ${{ steps.drift.outputs.scenes }}
+      drift-unchecked: ${{ steps.check.outputs.drift-unchecked }}
+      drift-head-only: ${{ steps.check.outputs.head-only }}
+    env:
+      # A push to the default branch is checked against an earlier commit (drift-check), so it renders its own commit.
+      DRIFT: ${{ github.event_name == 'push' && inputs.drift-check && inputs.base-cache && '1' || '0' }}
+      TARGET: ${{ inputs.target }}
+      ROUTES: ${{ inputs.routes }}
+      REPORT_PATH: ${{ inputs.report-path }}
+      HEALTH_GATE: ${{ inputs.health-gate && '1' || '0' }}
+      # A pull request compares with its base branch; a push to the default branch renders that branch's own base.
+      BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
+    steps:
+      - name: Checkout (full history, because the base is the merge base)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          # A pull request's head, not the default merge commit: the merge base of a merge commit is the base branch's
+          # tip, whose render is usually not cached yet. Empty (the event's default) for anything else, and on purpose
+          # for `pull_request_target`, where the head is untrusted code next to a privileged token.
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+
+      - name: Say the check is running
+        # Before anything slow, so the PR shows that a check is underway and for which commit. A fork's token is
+        # read-only, and its code is not ours to report on.
+        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        continue-on-error: true
+        uses: s3ntin3l8/.github/.github/actions/visual-check-comment@main
+        with:
+          mode: start
+
+      - name: Note the fork point
+        # What the comment says the pull request was compared against (visual-kit computes the same merge base).
+        id: fork
+        if: ${{ github.event_name == 'pull_request' }}
+        run: echo "sha=$(git merge-base HEAD "origin/$BASE_REF" || true)" >> "$GITHUB_OUTPUT"
+
+      - name: Pick the scenes to render
+        # Output `routes` empty (a failed step included): every scene. The marker is read by the same code as the
+        # report's (comment.sh), so what is rendered and what is compared against come from one place.
+        id: narrow
+        if: ${{ inputs.narrow-prs && inputs.routes == '' && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: s3ntin3l8/.github/.github/actions/visual-check-comment@main
+        with:
+          mode: routes
+          base-sha: ${{ steps.fork.outputs.sha }}
+          smoke-routes: ${{ inputs.smoke-routes }}
+
+      - name: Restore the last rendered commit
+        # drift-check: the SHA an earlier push recorded ("Record the last rendered commit"). Entries cannot be
+        # overwritten, so each run has its own key, this one's never exists yet, and the newest of the prefix is restored.
+        if: ${{ env.DRIFT == '1' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/visual-kit-tip
+          key: visual-kit-tip-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: visual-kit-tip-
+
+      - name: Cache key for the base render
+        id: base-key
+        if: ${{ inputs.base-cache }}
+        env:
+          BEFORE: ${{ github.event.before }}
+          TIP_FILE: ${{ runner.temp }}/visual-kit-tip/sha
+        run: |
+          set -euo pipefail
+          merge_base=$(git merge-base HEAD "origin/$BASE_REF")
+          # drift-check: the base is an earlier commit, and this commit's own render is saved for the next run.
+          # First the last commit whose render a run filed: a push run that a newer commit overtook renders nothing (the
+          # `newest` job), so the parent may never have been rendered, and everything since that commit is judged here. It
+          # comes from a cache, so only a commit SHA that is an ancestor of HEAD counts (not after a force push, or in a re-run
+          # of an older commit). Else the push's real parent (`before`), so every commit of a multi-commit push is
+          # judged; for a squash merge it is the tip's parent. A new branch or a force push has no usable `before`: then
+          # the tip's parent.
+          if [ "$DRIFT" = 1 ]; then
+            tip=""
+            if [ -f "$TIP_FILE" ]; then tip=$(head -n1 "$TIP_FILE"); fi
+            if [[ "$tip" =~ ^[0-9a-f]{40}$ ]] && [ "$tip" != "$(git rev-parse HEAD)" ] && git cat-file -e "$tip^{commit}" 2>/dev/null && git merge-base --is-ancestor "$tip" HEAD; then
+              merge_base=$tip
+            elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null && git merge-base --is-ancestor "$BEFORE" HEAD; then
+              merge_base=$BEFORE
+            elif parent=$(git rev-parse --verify -q HEAD~1); then
+              merge_base=$parent
+            fi
+            echo "base=$merge_base" >> "$GITHUB_OUTPUT"
+          fi
+          # The merge base is what run.sh renders too (`git merge-base HEAD origin/<base>`, HEAD being this checkout),
+          # and it is part of visual-kit's own key. Besides it, the base is rendered with this checkout's (the PR's)
+          # copy of what run.sh keys on: scenes.json, hooks, host hooks, the image (Dockerfile), and scenes.json's
+          # baseHarness and cacheKeyFiles. Blob ids of exactly those, so an unrelated change under visual/ does not miss
+          # a base that is still valid.
+          extra=()
+          if [ -f visual/scenes.json ]; then
+            mapfile -t extra < <(jq -r '((.baseHarness // []) + (.cacheKeyFiles // []))[]' visual/scenes.json)
+          fi
+          paths=(visual/scenes.json visual/hooks.mjs visual/host-hooks.sh visual/Dockerfile "${extra[@]}")
+          # visual/covers.json only picks a narrowed check's scenes, so it is left out even under a listed directory.
+          paths+=(':(exclude)visual/covers.json')
+          harness=$(git ls-files -s -- "${paths[@]}" | sha256sum | cut -c1-16)
+          # drift-check: a change to any of those misses the earlier commit's render however long ago that one ran,
+          # so it renders both sides (below) instead of going unchecked. A diff that fails counts as a change.
+          if [ "$DRIFT" = 1 ]; then
+            if git diff --quiet "$merge_base" HEAD -- "${paths[@]}"; then changed=false; else changed=true; fi
+            echo "harness-changed=$changed" >> "$GITHUB_OUTPUT"
+          fi
+          echo "key=visual-kit-base-$merge_base-$harness" >> "$GITHUB_OUTPUT"
+          echo "head-key=visual-kit-base-$(git rev-parse HEAD)-$harness" >> "$GITHUB_OUTPUT"
+          echo "Base render cache key: visual-kit-base-$merge_base-$harness"
+
+      - name: Restore the base render
+        # For drift-check: when a miss should render both sides, so that drift is judged.
+        if: ${{ inputs.base-cache && steps.narrow.outputs.routes == '' && (env.DRIFT != '1' || inputs.drift-on-miss || steps.base-key.outputs.harness-changed == 'true') }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # Only visual-kit's own cache root (`$XDG_CACHE_HOME/visual-kit`, XDG_CACHE_HOME set for the check step
+          # below), not all of XDG_CACHE_HOME: anything else the demo caches there (a Chromium download) stays out.
+          # The restore, the parent restore, the narrowed restore and the save must all use this one path: it is
+          # part of the cache version, so a step with another path never finds what the others filed.
+          path: ${{ runner.temp }}/visual-kit-cache/visual-kit
+          key: ${{ steps.base-key.outputs.key }}
+
+      - name: Restore the parent's render
+        # The other drift-check case; the two conditions must stay exact opposites on a drift run.
+        # Restore only: on a miss this run renders its own commit alone, and the post step of `actions/cache` would
+        # save that under the parent's key, an exact hit without the parent's render for every later run.
+        id: parent
+        if: ${{ env.DRIFT == '1' && !inputs.drift-on-miss && steps.base-key.outputs.harness-changed != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/visual-kit-cache/visual-kit
+          key: ${{ steps.base-key.outputs.key }}
+
+      - name: Restore the base render for a narrowed check
+        # Restore only: on a miss this run renders its routes alone, and saving that under the full render's key would
+        # hide the default branch's full render from this pull request's later runs.
+        if: ${{ inputs.base-cache && steps.narrow.outputs.routes != '' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/visual-kit-cache/visual-kit
+          key: ${{ steps.base-key.outputs.key }}
+
+      - name: Set up Python
+        if: ${{ inputs.python-version != '' }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Set up Node
+        if: ${{ inputs.node-version != '' }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Prepare the demo's dependencies
+        run: |
+          if [ -f .github/visual-setup.sh ]; then
+            bash .github/visual-setup.sh
+          else
+            echo "No .github/visual-setup.sh: assuming the target needs nothing beyond Docker."
+          fi
+
+      - name: Visual check
+        id: check
+        env:
+          XDG_CACHE_HOME: ${{ runner.temp }}/visual-kit-cache
+          ROUTES: ${{ steps.narrow.outputs.routes || inputs.routes }}
+          PARENT: ${{ steps.base-key.outputs.base }}
+          PARENT_MISSED: ${{ steps.parent.outcome == 'success' && steps.parent.outputs.cache-hit != 'true' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          args=("BASE=origin/$BASE_REF")
+          # drift-check: this commit against the earlier one, and file this commit's render for the next run (CACHE_HEAD).
+          if [ "$DRIFT" = 1 ] && [ -n "$PARENT" ]; then
+            args=("BASE=$PARENT")
+            export CACHE_HEAD=1
+            # No parent render to compare with: a check of HEAD against itself renders once (visual-kit's CONTRACT.md),
+            # and is filed all the same.
+            if [ "$PARENT_MISSED" = 1 ]; then
+              args=("BASE=HEAD")
+              echo "head-only=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          if [ -n "$ROUTES" ]; then args+=("ROUTES=$ROUTES"); fi
+          if [ "$HEALTH_GATE" = 1 ]; then args+=("HEALTH_GATE=1"); fi
+          rc=0
+          filed=0
+          rm -f "$(dirname "$REPORT_PATH")/cached-head"
+          make "$TARGET" "${args[@]}" || rc=$?
+          # Only an entry visual-kit really filed is saved under this commit's key (its `cached-head` marker, CONTRACT.md):
+          # a saved folder without it would be an exact cache hit for every later run, which then renders the base itself
+          # and never saves it.
+          if [ "$(cat "$(dirname "$REPORT_PATH")/cached-head" 2>/dev/null)" = "$(git rev-parse HEAD)" ]; then
+            echo "head-cached=true" >> "$GITHUB_OUTPUT"
+            filed=1
+          elif [ "$DRIFT" = 1 ]; then
+            echo "::notice::visual-kit did not file this commit's render (CACHE_HEAD needs visual-kit 0.6.0+; see the log for why): the next run renders it again."
+          fi
+          # With the gate on, the target exits non-zero for a health verdict; that is the `health` job's to report
+          # (make folds every failure into exit 2, so the report is what tells a verdict from a broken run). Only a
+          # report that says `health.ok == false` counts: every 0.3.0+ report carries `health`, including one from a
+          # run where a scene failed to render (ok stays true there), and that failure must stay red.
+          if [ "$rc" -ne 0 ] && [ "$HEALTH_GATE" = 1 ] && jq -e '.health.ok == false' "$REPORT_PATH/summary.json" >/dev/null 2>&1; then
+            echo "The target exited $rc after writing a report with a health verdict; the health job reports it."
+            rc=0
+          fi
+          # Only a run that rendered is "not checked"; a broken one stays without a verdict, which the drift job fails.
+          # So does one that filed nothing: the next push would miss too, and drift would never be checked again.
+          if [ "$rc" -eq 0 ] && [ "$DRIFT" = 1 ] && [ "$PARENT_MISSED" = 1 ]; then
+            note="Drift not checked: the parent's render was not cached. This run rendered \`$(git rev-parse --short=7 HEAD)\` alone, so its report compares the commit with itself."
+            if [ "$filed" = 1 ]; then
+              echo "drift-unchecked=true" >> "$GITHUB_OUTPUT"
+            else
+              note="$note It did not file its own render either, so the next push cannot compare with it: see the log for why, or set \`drift-on-miss\`."
+              echo "::error::The parent's render was not cached and this commit's was not filed: drift stays unchecked until a render is filed (see the log), or set drift-on-miss: true."
+            fi
+            echo "$note" >> "$GITHUB_STEP_SUMMARY"
+            if [ -f "$REPORT_PATH/summary.md" ]; then
+              printf '> **%s**\n\n' "$note" | cat - "$REPORT_PATH/summary.md" > "$RUNNER_TEMP/summary.md"
+              cp "$RUNNER_TEMP/summary.md" "$REPORT_PATH/summary.md"
+            fi
+          fi
+          exit "$rc"
+
+      - name: Upload the report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: visual-check-report
+          path: ${{ inputs.report-path }}
+          retention-days: ${{ inputs.retention-days }}
+          if-no-files-found: ignore
+
+      - name: Save this commit's render as a base
+        # drift-check: the next push (checked against this commit) and pull requests branching from it reuse it.
+        id: save
+        if: ${{ !cancelled() && env.DRIFT == '1' && steps.check.outputs.head-cached == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/visual-kit-cache/visual-kit
+          key: ${{ steps.base-key.outputs.head-key }}
+
+      - name: Look for drift against the merged PR
+        id: drift
+        if: ${{ !cancelled() && env.DRIFT == '1' && steps.base-key.outputs.base != '' && steps.check.outputs.head-only != 'true' }}
+        uses: s3ntin3l8/.github/.github/actions/visual-check-comment@main
+        with:
+          mode: drift
+          report-path: ${{ inputs.report-path }}
+          parent-sha: ${{ steps.base-key.outputs.base }}
+
+      - name: Note the rendered commit
+        # drift-check: only a commit whose render was filed, and only after the drift step, so that a run cancelled or
+        # timed out before it judged leaves its changes to the next push.
+        id: tip
+        if: ${{ !cancelled() && env.DRIFT == '1' && steps.save.outcome == 'success' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/visual-kit-tip"
+          git rev-parse HEAD > "$RUNNER_TEMP/visual-kit-tip/sha"
+
+      - name: Record the last rendered commit
+        if: ${{ !cancelled() && steps.tip.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/visual-kit-tip
+          key: visual-kit-tip-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Comment the summary on the PR
+        # A fork's token is read-only, and its code is not ours to report on.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: s3ntin3l8/.github/.github/actions/visual-check-comment@main
+        with:
+          mode: report
+          report-path: ${{ inputs.report-path }}
+          base-sha: ${{ steps.fork.outputs.sha }}
+          narrowed: ${{ steps.narrow.outputs.reason }}
+          drift-covers: ${{ inputs.drift-check && inputs.base-cache }}
+
+  # pages: its own job, so the write tokens it needs never meet the PR's code (it only copies the report's static
+  # files; publish.sh refuses anything else).
+  publish:
+    needs: visual-check
+    if: >-
+      ${{ always() && !cancelled() && inputs.pages && needs.visual-check.result != 'skipped' &&
+      (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+      !(github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'github-actions[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'release-please--')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # rewrite the ref that keeps the site
+      pages: write # read the Pages source; ask for a build when it is a branch
+      pull-requests: write # the gallery in the sticky comment
+    outputs:
+      url: ${{ steps.pages.outputs.url }}
+      deploy: ${{ steps.pages.outputs.deploy }}
+      state-ref: ${{ steps.pages.outputs.state-ref }}
+    steps:
+      - name: Download the report
+        id: download
+        continue-on-error: true # no report (a broken run): nothing to publish, the visual-check job says why
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: visual-check-report
+          path: report
+
+      - name: Publish it
+        id: pages
+        if: ${{ steps.download.outcome == 'success' }}
+        uses: s3ntin3l8/.github/.github/actions/visual-report-pages@main
+        with:
+          report-path: report
+          slot: ${{ github.event_name == 'push' && 'main' || format('pr-{0}', github.event.pull_request.number) }}
+
+      - name: Link it from the PR comment
+        if: ${{ github.event_name == 'pull_request' && steps.pages.outputs.url != '' }}
+        uses: s3ntin3l8/.github/.github/actions/visual-check-comment@main
+        with:
+          mode: gallery
+          report-path: report
+          pages-url: ${{ steps.pages.outputs.url }}
+
+  # Only with the Pages source "GitHub Actions". It deploys what the ref holds when it runs, not what this run published:
+  # the concurrency group drops an older waiting deploy for a newer one, and nothing is lost because the newer one
+  # carries both reports. The dropped job still shows as `cancelled` on its pull request, which makes GitHub call the
+  # pull request `unstable`: a caller avoids that with `pages-deploy: false` and visual-report-deploy.yml.
+  deploy:
+    needs: publish
+    if: >-
+      ${{ always() && !cancelled() && inputs.pages-deploy && needs.publish.outputs.deploy == 'true' &&
+      !(github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'github-actions[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'release-please--')) }}
+    concurrency:
+      group: visual-report-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read # fetch refs/visual-reports/site
+      pages: write # deploy the site
+      id-token: write # deploy-pages proves the deployment's origin with an OIDC token
+    # `./` is this repository at the commit the caller loaded, not the caller's repository.
+    uses: ./.github/workflows/visual-report-deploy.yml # zizmor: ignore[self-repository] actionlint does not know `$/`
+    with:
+      state-ref: ${{ needs.publish.outputs.state-ref }}
+      url: ${{ needs.publish.outputs.url }}
+
+  # drift-check: its own job, so drift on the default branch shows as a red `<caller job> / drift` on the commit (the
+  # visual-check job itself is advisory). The merged PR got a comment from the step above.
+  drift:
+    needs: visual-check
+    if: ${{ always() && !cancelled() && needs.visual-check.result != 'skipped' && github.event_name == 'push' && inputs.drift-check && inputs.base-cache }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Drift verdict
+        env:
+          JUDGED: ${{ needs.visual-check.outputs.drift-judged }}
+          DRIFT: ${{ needs.visual-check.outputs.drift }}
+          SCENES: ${{ needs.visual-check.outputs.drift-scenes }}
+          UNCHECKED: ${{ needs.visual-check.outputs.drift-unchecked }}
+        run: |
+          # An expected cache miss, not a broken run: a warning, never "no drift".
+          if [ "$UNCHECKED" = true ]; then
+            echo "::warning::Drift not checked: the parent's render was not cached."
+            echo "Drift not checked: the parent's render was not cached." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Otherwise green only for a verdict: a commit nobody could judge (no report, a broken demo) went in unexamined.
+          if [ "$JUDGED" != true ]; then
+            echo "::error::No drift verdict for this commit (no report, an unreadable one, a failed drift step, or a parent cache miss on a run that filed no render of its own; the visual-check job's summary says which). It went in unexamined."
+            exit 1
+          fi
+          if [ "$DRIFT" = true ]; then
+            echo "::error::Visual drift: $SCENES changed, but no PR merged since the compared commit showed or declared them. See the visual-check job's summary and the comment on the newest of those PRs."
+            exit 1
+          fi
+          echo "No visual drift on this commit."
+
+  # Its own job so it is its own check (`<caller job> / health`), with no extra token permission. It reads the
+  # verdict visual-kit wrote into summary.json; the pixel report above stays advisory. Never in a required list
+  # from here: whether it is required is the consumer's decision.
+  health:
+    needs: visual-check
+    if: >-
+      ${{ always() && !cancelled() && inputs.health-gate && needs.visual-check.result != 'skipped' &&
+      !(github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'github-actions[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'release-please--')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # A run that uploaded nothing fails here, before the script below; its "No report" error only fires when
+      # the artifact exists without a summary.json. Both are fail-closed.
+      - name: Download the report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: visual-check-report
+          path: report
+
+      - name: Health verdict
+        env:
+          HEAD_ONLY: ${{ needs.visual-check.outputs.drift-head-only }}
+        run: |
+          set -euo pipefail
+          summary=report/summary.json
+          if [ ! -f "$summary" ]; then
+            echo "::error::No report to gate: the visual check produced no summary.json (see the visual-check job)."
+            exit 1
+          fi
+          if ! jq -e '.health' "$summary" >/dev/null; then
+            echo "::error::summary.json has no health verdict: the repo's visual-kit predates 0.3.0 or the target does not run it."
+            exit 1
+          fi
+          {
+            echo "## Visual health"
+            if [ "$HEAD_ONLY" = true ]; then echo "Not compared: the parent's render was not cached, so no finding can count as new."; fi
+            if jq -e '.health.ok' "$summary" >/dev/null; then
+              echo "No new console errors or serious/critical axe nodes."
+            else
+              jq -r '.health | "\(.entries | length) shot(s) with new findings (\(.console) console, \(.axe) axe):", (.entries[] | "- `\(.file)`", (.findings[] | "    - \(.)"))' "$summary"
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          jq -e '.health.ok' "$summary" >/dev/null
