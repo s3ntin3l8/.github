@@ -31,7 +31,9 @@ SHOT='select(((.tags // ["check", "audit"]) | index("check")) != null and .still
 # scenes is all it does: compared as parsed JSON, the other keys are equal and the old scenes are all there, unchanged
 # and in order. Otherwise one line starting with `!`, the reason to render everything. Fails on unreadable input.
 # A new `serial` scene must come after every old check scene it could change: with `workers` above 1 the serial ones
-# (the others render first), with 1 all of them (everything renders in file order).
+# (the others render first), with 1 all of them (everything renders in file order). Both sides render with the PR's
+# scenes.json, but the fork point's app may not be able to run the new scene's steps: then only the head has its
+# writes, and a later scene really differs.
 added_scenes() {
   jq -rn --slurpfile b "$1" --slurpfile h "$2" '
     def sound: length == 1 and (.[0] | type == "object" and (.scenes | type == "array"
