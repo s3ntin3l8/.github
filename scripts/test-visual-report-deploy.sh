@@ -44,10 +44,11 @@ assert example["jobs"]["pages"]["permissions"] == job["permissions"]
 # It finds the visual check by its `name:`, so the two documented callers have to agree.
 visual = yaml.safe_load(next(b for b in blocks if "visual-check.yml@main" in b))
 assert example[True]["workflow_run"]["workflows"] == [visual["name"]]
-# A run that published nothing (skipped, or a fork's) neither deploys nor shares the group of the waiting deploys.
+# A run that published nothing (skipped, cancelled, not approved, or a fork's) neither deploys nor shares the group of the waiting deploys.
 run = "github.event.workflow_run."
-assert example["jobs"]["pages"]["if"] == "${{ " + run + "conclusion != 'skipped' && " + run + "head_repository.full_name == github.repository }}"
-assert "(" + run + "conclusion == 'skipped' || " + run + "head_repository.full_name != github.repository) && format(" in example["concurrency"]["group"]
+nothing = "contains(fromJSON('[\"skipped\", \"cancelled\", \"action_required\"]'), " + run + "conclusion)"
+assert example["jobs"]["pages"]["if"] == "${{ !" + nothing + " && " + run + "head_repository.full_name == github.repository }}"
+assert "(" + nothing + " || " + run + "head_repository.full_name != github.repository) && format(" in example["concurrency"]["group"]
 PY
 PASS=$((PASS + 1))
 

@@ -382,7 +382,7 @@ Deploys the report site that Visual-Check's `publish` job keeps under `refs/visu
 - **Setup:** add the caller below on the default branch and set `pages-deploy: false` on the Visual-Check caller. One without the other either deploys nothing or keeps the cancelled checks.
 - **Caller permissions (required):** `contents: read`, `pages: write`, `id-token: write`. The `github-pages` environment must let the default branch deploy.
 - **Inputs:** `state-ref` (default `refs/visual-reports/site`), `url` (default empty = the site's root; the URL shown on the deployment).
-- **`concurrency` belongs in the caller,** exactly as below. A skipped Visual-Check run (a draft, a release pull request) or one of a fork's pull request published nothing: it deploys nothing, and gets a group of its own so that it never replaces a waiting deploy.
+- **`concurrency` belongs in the caller,** exactly as below. A Visual-Check run that was skipped (a draft), cancelled (a newer push) or never approved to run (`action_required`, a release pull request), or one of a fork's pull request, has nothing new to deploy: it deploys nothing, and gets a group of its own so that it never replaces a waiting deploy. (In the rare case that it was cancelled after its publish, the next deploy carries the report.) A failed run deploys, because it can fail after its publish.
 - A replaced run still shows as cancelled in the Actions list and on the default branch's commit. It needs no re-run.
 - With no report published yet, it does nothing and succeeds.
 
@@ -395,14 +395,14 @@ on:
     types: [completed]
 
 concurrency:
-  group: visual-report-pages${{ (github.event.workflow_run.conclusion == 'skipped' || github.event.workflow_run.head_repository.full_name != github.repository) && format('-skipped-{0}', github.run_id) || '' }}
+  group: visual-report-pages${{ (contains(fromJSON('["skipped", "cancelled", "action_required"]'), github.event.workflow_run.conclusion) || github.event.workflow_run.head_repository.full_name != github.repository) && format('-skipped-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 permissions: {}
 
 jobs:
   pages:
-    if: ${{ github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.head_repository.full_name == github.repository }}
+    if: ${{ !contains(fromJSON('["skipped", "cancelled", "action_required"]'), github.event.workflow_run.conclusion) && github.event.workflow_run.head_repository.full_name == github.repository }}
     permissions:
       contents: read
       pages: write
