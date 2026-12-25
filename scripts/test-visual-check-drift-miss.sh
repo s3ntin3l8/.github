@@ -434,8 +434,8 @@ for path in visual/hooks.mjs visual/host-hooks.sh visual/Dockerfile package-lock
   setup harness; put "$path" changed; narrow
   check "narrow: the PR changes $path" everything "the pull request changes the render harness"
 done
-setup scenes; put visual/scenes.json "$SCENES "; narrow
-check "narrow: the PR changes visual/scenes.json" everything "the pull request changes the render harness"
+setup scenes; put visual/scenes.json "${SCENES/settings\"/prefs\"}"; narrow
+check "narrow: the PR renames a scene in visual/scenes.json" everything "a scene was changed, removed, renamed or reordered in visual/scenes.json"
 
 # A selected serial scene brings the serial check scenes before it. On a fork point of its own, so that the new
 # scenes.json is not the pull request's harness change.
