@@ -761,5 +761,125 @@ covers literal '{"settings":["-dash.tsx"],"hint":["ui/$(x).tsx"]}' -dash.tsx 'ui
 route
 check "covers: a leading dash or shell characters are part of the path" routed home,settings,hint
 
+# ── routes: scenes added to visual/scenes.json ─────────────────────────────
+# adds <name> <jq filter> [<base>]: a PR on <base> that rewrites scenes.json with the filter; its marker says "none".
+adds() {
+  fresh "adds-$1"
+  cg reset -q --hard "${3:-$BASE}"
+  jq "$2" "$C/visual/scenes.json" > "$STATE/scenes.json"
+  cp "$STATE/scenes.json" "$C/visual/scenes.json"
+  cg commit -qam pr --allow-empty
+  echo '<!-- visual-expect: none -->' > "$STATE/pr_body"
+}
+NEW='{name: "extra", path: "/extra"}'
+
+adds one ".scenes += [$NEW]"
+route
+check "new scene: rendered with the smoke set" routed home,extra
+check "new scene: the comment is told why" grep -qx "reason=the visual-expect of the PR + smoke + new scenes" "$STATE/out"
+check "new scene: and the log" printed "Narrowed to 2 scene(s) from the visual-expect of the PR + smoke + 1 new scene(s) (extra): ROUTES=home,extra"
+check "new scene: and the step summary" grep -qF "+ 1 new scene(s) (extra)" "$STATE/summary"
+
+adds middle ".scenes |= .[:1] + [$NEW] + .[1:]"
+route SMOKE_ROUTES=
+check "new scene: between old ones, no smoke set" routed extra
+
+adds named ".scenes += [$NEW]"
+echo '<!-- visual-expect: extra -->' > "$STATE/pr_body"
+route
+check "new scene: one the marker names is not reported as added" routed extra,home
+check "new scene: nor in the reason" grep -qx "reason=the visual-expect of the PR + smoke" "$STATE/out"
+
+adds covered ".scenes += [$NEW]"
+echo '{"extra":["app.js"]}' > "$C/visual/covers.json"; put app.js; cg add -A; cg commit -qm covered
+route
+check "new scene: covers.json does not add it again" grep -qx "reason=the visual-expect of the PR + smoke + new scenes" "$STATE/out"
+
+adds marker ".scenes += [$NEW]"
+: > "$STATE/pr_body"; : > "$STATE/closes"
+route
+check "new scene: no marker still renders every scene" every "no visual-expect marker"
+
+adds format '.'
+jq -c . "$C/visual/scenes.json" > "$STATE/scenes.json"; cp "$STATE/scenes.json" "$C/visual/scenes.json"; cg commit -qam compact
+route
+check "new scene: formatting alone is no change" routed home
+check "new scene: and nothing is called new" grep -qx "reason=the visual-expect of the PR + smoke" "$STATE/out"
+
+adds unshot '.scenes += [{name: "promo", path: "/p", tags: ["presentation"]}]'
+route
+check "new scene: one the check does not render is not selected" routed home
+
+for case in \
+  'changed|.scenes[1].path = "/other"|a scene was changed, removed, renamed or reordered' \
+  'removed|del(.scenes[1])|a scene was changed, removed, renamed or reordered' \
+  'renamed|.scenes[1].name = "prefs"|a scene was changed, removed, renamed or reordered' \
+  'reordered|.scenes |= [.[1], .[0]] + .[2:]|a scene was changed, removed, renamed or reordered' \
+  'duplicate|.scenes += [.scenes[0]]|a scene name is used twice' \
+  'top|.clock = "2026-01-01T00:00:00Z"|a top-level setting changed'; do
+  name=${case%%|*}; why=${case##*|}; filter=${case#*|}; filter=${filter%|*}
+  adds "$name" "$filter | .scenes += [$NEW]"
+  route
+  check "new scene: $name too renders every scene" every "$why in visual/scenes.json"
+done
+
+adds harness ".scenes += [$NEW]"
+put visual/hooks.mjs; cg add -A; cg commit -qm hooks
+route
+check "new scene: with another harness change, every scene" every "the pull request changes the render harness"
+
+# The fork point's copy is missing or broken.
+for kind in missing broken; do
+  cg reset -q --hard "$BASE"
+  if [ "$kind" = missing ]; then cg rm -q visual/scenes.json; else echo '{' > "$C/visual/scenes.json"; fi
+  cg commit -qam "$kind"
+  bad_base=$(cg rev-parse HEAD)
+  fresh "adds-$kind"
+  mkdir -p "$C/visual"; cg show "$BASE:visual/scenes.json" > "$C/visual/scenes.json"; cg add -A; cg commit -qm pr
+  echo '<!-- visual-expect: none -->' > "$STATE/pr_body"
+  route BASE_SHA="$bad_base"
+  check "new scene: a $kind fork-point scenes.json renders every scene" every "visual/scenes.json could not be compared with the fork point"
+done
+
+# Serial scenes: a new one must not run before an existing scene it could change.
+SERIAL='{name: "writer", path: "/w", serial: true}'
+adds serial-last ".scenes += [$SERIAL]"
+route
+check "new serial scene: last, with the earlier serial ones" routed home,writer,first,second,third
+
+adds serial-early ".scenes |= .[:4] + [$SERIAL] + .[4:]"
+route
+check "new serial scene: before a serial one, every scene" every "a new serial scene runs before existing ones"
+
+cg reset -q --hard "$BASE"
+jq '.scenes += [{name: "tail", path: "/tail"}]' "$C/visual/scenes.json" > "$TMP/scenes.json"
+cp "$TMP/scenes.json" "$C/visual/scenes.json"; cg commit -qam tail
+in_order=$(cg rev-parse HEAD)
+jq '.workers = 3' "$TMP/scenes.json" > "$C/visual/scenes.json"; cg commit -qam workers
+parallel=$(cg rev-parse HEAD)
+BEFORE_TAIL=".scenes |= .[:-1] + [$SERIAL] + .[-1:]"
+
+adds in-order "$BEFORE_TAIL" "$in_order"
+route BASE_SHA="$in_order"
+check "new serial scene: one worker renders in file order, so every scene" every "a new serial scene runs before existing ones"
+
+adds parallel "$BEFORE_TAIL" "$parallel"
+route BASE_SHA="$parallel"
+check "new serial scene: with workers, only later serial ones matter" routed home,writer,first,second,third
+
+adds two ".scenes += [$SERIAL, {name: \"writer2\", path: \"/w2\", serial: true}]" "$parallel"
+route BASE_SHA="$parallel"
+check "new serial scenes: new ones after each other are fine" routed home,writer,writer2,first,second,third
+
+# Names are the PR's: neither run nor printed raw, and never part of ROUTES unless plain.
+# shellcheck disable=SC2016 # literal
+for bad in '"$(touch pwned)"' '"a,b"' '"a\n::error::x"'; do
+  adds hostile ".scenes += [{name: $bad, path: \"/x\"}]"
+  route
+  check "new scene: the name $bad renders every scene" every "the new scene"
+  # shellcheck disable=SC2016 # literal
+  check "new scene: $bad runs nothing and is printed harmless" bash -c "[ ! -e '$C/pwned' ] && ! grep -q -F '\$(' '$STATE/stdout' && ! grep -q '^::error' '$STATE/stdout'"
+done
+
 echo "visual-check-comment: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

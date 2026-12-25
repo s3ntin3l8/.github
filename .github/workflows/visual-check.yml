@@ -29,7 +29,8 @@ on:
           visual/covers.json ({"<scene name>": ["<git glob path pattern>", ...]}), plus every `serial` scene before a
           `serial` one among them. Every scene is rendered when there is no marker, when a name in it is not a check
           scene of visual/scenes.json, when visual/covers.json is not JSON of that shape, when the PR changes the render
-          harness, or for a fork's PR. Ignored when `routes` is set; pushes always render everything. Use it with `drift-check`, which catches after the merge what a narrowed check left out. visual-kit
+          harness, or for a fork's PR. A PR whose only harness change is added scenes in visual/scenes.json is narrowed
+          too, and renders the new check scenes (unless a new `serial` scene runs before existing ones). Ignored when `routes` is set; pushes always render everything. Use it with `drift-check`, which catches after the merge what a narrowed check left out. visual-kit
           0.8.0 or newer reuses a cached full base render.
         required: false
         type: boolean
