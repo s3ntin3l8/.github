@@ -31,7 +31,8 @@ jobs:
         with:
           go-version: '1.24'
       - name: Lint GitHub Actions workflows
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.11 -ignore 'SC2086|SC2163' .github/workflows/*.yml
+        # `queue` (visual-check.yml) is newer than this actionlint: drop the second pattern once a release knows it.
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.11 -ignore 'SC2086|SC2163' -ignore 'unexpected key "queue" for "concurrency" section' .github/workflows/*.yml
 
   # Findings go to GitHub code scanning (Security tab) instead of failing the job:
   # the existing baseline shows up as alerts, and a PR is annotated only for

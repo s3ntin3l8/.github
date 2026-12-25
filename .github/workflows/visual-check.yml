@@ -137,24 +137,55 @@ on:
 # One run per PR: a push while the previous check still renders cancels it, so two runs never race to post the
 # sticky comment. The group name is deliberately not the caller's (`<workflow>-<ref>`): the same name in both
 # would make the called run cancel its own caller. All pushes to one branch share a group too: a running check always
-# finishes, and of the waiting ones only the newest is kept (GitHub replaces the pending run). Merges in a row would
-# otherwise each take a full render from the shared pool of jobs, while a PR that branches from a dropped commit renders
-# that base itself on a cache miss. drift-check loses nothing: it compares with the last commit that was rendered, not
-# with the parent. `-push` keeps a manual or scheduled run on the branch from cancelling a push's check. A re-run of a
-# push run gets a group of its own: it checks an older commit, so it must never replace a newer commit's waiting run.
+# finishes, the others wait their turn (`queue: max`), and one whose commit is no longer the branch's tip by then ends
+# green without rendering (the `newest` job). With the default queue GitHub would cancel it, which looks like a failure
+# on the commit. Merges in a row would otherwise each take a full render from the shared pool of jobs, while a PR that
+# branches from a skipped commit renders that base itself on a cache miss. drift-check loses nothing: it compares with the
+# last commit that was rendered, not with the parent. `-push` keeps a manual or scheduled run on the branch from
+# cancelling a push's check. A re-run of a push run gets a group of its own: it checks an older commit, on request, so it
+# neither waits for the pushes nor is skipped. GitHub rejects `queue: max` with `cancel-in-progress: true`, so the two
+# expressions must stay opposites.
 concurrency:
   group: visual-check-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}${{ github.event_name == 'push' && (github.run_attempt > 1 && format('-rerun-{0}', github.run_id) || '-push') || '' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
+  queue: ${{ github.event_name == 'push' && 'max' || 'single' }}
 
 # Dependencies the demo needs are installed by `.github/visual-setup.sh` when the repo has one
 # (reviewable and version-controlled, same convention hook as ci-go's `.github/ci-prebuild.sh`):
 # there is deliberately no command-string input.
 jobs:
+  # A push whose turn comes after a newer one landed has nothing to do: the newest commit's run checks everything since
+  # the last render. `superseded` stays empty when that cannot be told (a failed lookup), and the check then runs.
+  newest:
+    if: ${{ github.event_name == 'push' && github.run_attempt == 1 && startsWith(github.ref, 'refs/heads/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # read the branch's tip
+    outputs:
+      superseded: ${{ steps.tip.outputs.superseded }}
+    steps:
+      - name: Look for a newer commit
+        id: tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/${GITHUB_REF#refs/heads/}" --jq '.object.sha') || tip=""
+          if ! [[ "$tip" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning::Could not read the tip of $GITHUB_REF_NAME: checking this commit."
+          elif [ "$tip" = "$GITHUB_SHA" ]; then
+            echo "This is the newest commit on $GITHUB_REF_NAME."
+          else
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            echo "Skipped: \`${tip:0:7}\` is newer on \`$GITHUB_REF_NAME\`, and its run checks this commit's changes too." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
   visual-check:
-    # Skipped on a release-please pull request (README.md, "Release pull requests"). publish, deploy and health
-    # run on always(), so each repeats the condition.
+    needs: newest
+    # Skipped for a superseded push (above) and on a release-please pull request (README.md, "Release pull requests").
+    # publish, deploy, drift and health run on always(), so each repeats the conditions that apply to it.
     if: >-
-      ${{ !(github.event_name == 'pull_request' &&
+      ${{ !cancelled() && needs.newest.outputs.superseded != 'true' && !(github.event_name == 'pull_request' &&
       github.event.pull_request.user.login == 'github-actions[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       startsWith(github.head_ref, 'release-please--')) }}
@@ -238,9 +269,9 @@ jobs:
           set -euo pipefail
           merge_base=$(git merge-base HEAD "origin/$BASE_REF")
           # drift-check: the base is an earlier commit, and this commit's own render is saved for the next run.
-          # First the last commit whose render a run filed: a waiting push run is dropped for a newer one (concurrency,
-          # above), so the parent may never have been rendered, and everything since that commit is judged here. It comes
-          # from a cache, so only a commit SHA that is an ancestor of HEAD counts (not after a force push, or in a re-run
+          # First the last commit whose render a run filed: a push run that a newer commit overtook renders nothing (the
+          # `newest` job), so the parent may never have been rendered, and everything since that commit is judged here. It
+          # comes from a cache, so only a commit SHA that is an ancestor of HEAD counts (not after a force push, or in a re-run
           # of an older commit). Else the push's real parent (`before`), so every commit of a multi-commit push is
           # judged; for a squash merge it is the tip's parent. A new branch or a force push has no usable `before`: then
           # the tip's parent.
@@ -452,7 +483,7 @@ jobs:
   publish:
     needs: visual-check
     if: >-
-      ${{ always() && !cancelled() && inputs.pages &&
+      ${{ always() && !cancelled() && inputs.pages && needs.visual-check.result != 'skipped' &&
       (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
       !(github.event_name == 'pull_request' &&
       github.event.pull_request.user.login == 'github-actions[bot]' &&
@@ -522,7 +553,7 @@ jobs:
   # visual-check job itself is advisory). The merged PR got a comment from the step above.
   drift:
     needs: visual-check
-    if: ${{ always() && !cancelled() && github.event_name == 'push' && inputs.drift-check && inputs.base-cache }}
+    if: ${{ always() && !cancelled() && needs.visual-check.result != 'skipped' && github.event_name == 'push' && inputs.drift-check && inputs.base-cache }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -557,7 +588,7 @@ jobs:
   health:
     needs: visual-check
     if: >-
-      ${{ always() && !cancelled() && inputs.health-gate &&
+      ${{ always() && !cancelled() && inputs.health-gate && needs.visual-check.result != 'skipped' &&
       !(github.event_name == 'pull_request' &&
       github.event.pull_request.user.login == 'github-actions[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&

@@ -124,6 +124,38 @@ for got, want in ((group_of("push", run_id=1), pushed + "-push"), (group_of("pus
         sys.exit(f"FAIL: concurrency group {got!r}, want {want!r}: pushes share one, a re-run of one stays out of it")
 if group["cancel-in-progress"] != "${{ github.event_name != 'push' }}":
     sys.exit("FAIL: a running push check is never cancelled, a pull request's is")
+if group["queue"] != "${{ github.event_name == 'push' && 'max' || 'single' }}":
+    sys.exit("FAIL: pushes wait their turn, and GitHub rejects `queue: max` where cancel-in-progress is true")
+# A push that a newer one overtook renders nothing, and no job behind it runs or fails; an unknown answer renders.
+newest = jobs["newest"]
+for event, attempt, ref in itertools.product(("push", "pull_request"), (1, 2), ("refs/heads/main", "refs/tags/v1")):
+    got = eval(newest["if"][4:-3].replace("&&", "and").replace("github.event_name", repr(event)).replace("github.run_attempt", str(attempt))
+               .replace("github.ref", repr(ref)), {"startsWith": str.startswith})
+    if got != (event == "push" and attempt == 1 and ref == "refs/heads/main"):
+        sys.exit(f"FAIL: the newest job for {event} attempt {attempt} {ref}: {got}")
+def job_runs(name, event, superseded, result, release=False):
+    values = {"always()": True, "cancelled()": False, "needs.newest.outputs.superseded": superseded, "needs.visual-check.result": result,
+              "inputs.pages": True, "inputs.drift-check": True, "inputs.base-cache": True, "inputs.health-gate": True,
+              "github.event_name": event, "github.event.pull_request.user.login": "github-actions[bot]" if release else "me",
+              "github.event.pull_request.head.repo.full_name": "o/r", "github.repository": "o/r",
+              "github.head_ref": "release-please--main" if release else "fix"}
+    e = " ".join(jobs[name]["if"].split()).removeprefix("${{").removesuffix("}}")
+    e = re.sub(r"startsWith\((.*?), (.*?)\)", r"\1.startswith(\2)", e)
+    return runs(e, values)
+for event, superseded, release in (("push", "", False), ("push", "true", False), ("pull_request", "", False), ("pull_request", "", True)):
+    want = superseded != "true" and not release
+    if job_runs("visual-check", event, superseded, "", release) != want:
+        sys.exit(f"FAIL: visual-check for {event} superseded={superseded!r} release={release}")
+    for name in ("publish", "drift", "health"):
+        got = job_runs(name, event, superseded, "success" if want else "skipped", release)
+        if got != (want and (name != "drift" or event == "push")):
+            sys.exit(f"FAIL: {name} for {event} superseded={superseded!r} release={release}: {got}")
+for name in ("publish", "drift", "health"):
+    if not job_runs(name, "push", "", "failure"):
+        sys.exit(f"FAIL: {name} must still run after a failed check")
+if jobs["visual-check"]["needs"] != "newest" or newest["outputs"]["superseded"] != "${{ steps.tip.outputs.superseded }}":
+    sys.exit("FAIL: visual-check must read the newest job's answer")
+open(sys.argv[2] + "/newest.sh", "w").write(newest["steps"][0]["run"])
 verdict = next(s for s in jobs["drift"]["steps"] if s.get("name") == "Drift verdict")
 open(sys.argv[2] + "/verdict.sh", "w").write(verdict["run"])
 PY
@@ -462,6 +494,29 @@ setup off
   REPORT_PATH=visual/.out/check/report RUNNER_TEMP="$STATE" GITHUB_OUTPUT="$STATE/out" GITHUB_STEP_SUMMARY="$STATE/summary" \
   bash --noprofile --norc -eo pipefail "$TMP/check.sh" > "$STATE/stdout" 2>&1)
 check "narrow off: an explicit routes input reaches make as before" made "BASE=origin/main ROUTES=settings CACHE_HEAD="
+
+# The `newest` job: only a readable, different tip skips the check.
+newest() { # newest <gh stdout> <gh exit code>
+  mkdir -p "$TMP/newest"
+  printf '#!/usr/bin/env bash\necho "$*" > "%s"\nprintf "%%s\\n" "%s"\nexit %s\n' "$TMP/newest/args" "$1" "$2" > "$TMP/newest/gh"
+  chmod +x "$TMP/newest/gh"
+  : > "$TMP/newest/out"
+  : > "$TMP/newest/summary"
+  PATH="$TMP/newest:$PATH" GITHUB_REPOSITORY=o/r GITHUB_REF=refs/heads/rel/1 GITHUB_REF_NAME=rel/1 GITHUB_SHA="$OWN" \
+    GITHUB_OUTPUT="$TMP/newest/out" GITHUB_STEP_SUMMARY="$TMP/newest/summary" bash --noprofile --norc -eo pipefail "$TMP/newest.sh" > "$TMP/newest/stdout" 2>&1
+}
+renders() { [ ! -s "$TMP/newest/out" ] && [ ! -s "$TMP/newest/summary" ]; }
+OWN=$(printf 'a%.0s' {1..40})
+check "newest: the tip itself is checked" newest "$OWN" 0
+check "newest: without an answer to skip" renders
+check "newest: it reads the pushed branch" grep -qF "repos/o/r/git/ref/heads/rel/1 " "$TMP/newest/args"
+check "newest: an older commit ends green" newest "$(printf 'b%.0s' {1..40})" 0
+check "newest: and is skipped" grep -qx "superseded=true" "$TMP/newest/out"
+check "newest: naming the newer commit" grep -qF 'Skipped: `bbbbbbb` is newer on `rel/1`' "$TMP/newest/summary"
+check "newest: a failed lookup does not fail the run" newest '{"message":"Not Found"}' 1
+check "newest: and checks the commit" renders
+check "newest: an unreadable answer does not fail the run" newest null 0
+check "newest: and checks the commit too" renders
 
 echo "visual-check-drift-miss: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
