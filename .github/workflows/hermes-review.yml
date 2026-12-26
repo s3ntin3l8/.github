@@ -1133,6 +1133,37 @@ jobs:
                 IDEMPOTENCY_KEY="hermes-review:sha256:$(printf '%s' "$IDEMPOTENCY_KEY" | sha256sum | cut -d' ' -f1)"
               fi
             }
+            # Did a Hermes review land while run $1 was working? Sets MARKER_STARTED (empty when no
+            # marker names the run) and LANDED. "Landed while it was working" is a review submitted
+            # at or after the marker started -- NOT a review whose commit_id is this head, which
+            # GitHub re-points when the branch is rewritten (#129). A run can have several markers
+            # (each replay of it used to write one): the earliest is when it started.
+            check_landed() {
+              local run="$1"
+              MARKER_STARTED=$(MARKER_RUN="$run" gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?check_name=$(jq -rn --arg n "$LEDGER_NAME" '$n|@uri')&filter=all&per_page=100" \
+                --jq '[.check_runs[] | select(.external_id == env.MARKER_RUN) | .started_at // empty] | sort | first // empty' 2>/dev/null || echo "")
+              LANDED=0
+              if [[ -n "$MARKER_STARTED" ]]; then
+                # One line per matching review, counted: the filter runs per page.
+                # A failed read is NOT "no review landed" and NOT "one landed": we do
+                # not know, so -- like the unreadable-status branch below -- dispatch
+                # nothing and say so (a `| wc -l || echo 0` here printed "0" twice on a
+                # failure, which the check below read as "a review landed", exit 0).
+                # (Lower bound only, unlike the scope step: this run is over, but its
+                # marker may not be closed yet, so there is no close time to bound by.)
+                # stderr is kept so the error says WHY (a 403 and a 429 read very
+                # differently to whoever is paged); on success gh writes none.
+                if ! LANDED_LINES=$(MARKER_STARTED="$MARKER_STARTED" gh api --paginate "repos/$REPO/pulls/$TARGET_NUMBER/reviews?per_page=100" \
+                  --jq '.[] | select(.user.login == env.BOT_LOGIN and .submitted_at >= env.MARKER_STARTED and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "COMMENTED")) | "landed"' 2>&1); then
+                  # One line: a newline would end the ::error:: annotation, and a following
+                  # line starting with "::" would be parsed as a workflow command.
+                  LANDED_LINES=${LANDED_LINES//$'\n'/ }
+                  echo "::error::Hermes' run for this range completed (run $run), but the pull request's reviews could not be read (${LANDED_LINES:0:200}), so whether its review landed is unknown — review NOT dispatched. Check the PR and ask again."
+                  exit 1
+                fi
+                LANDED=$(printf '%s\n' "$LANDED_LINES" | grep -cx landed || true)
+              fi
+            }
             ATTEMPT=0
             STUCK_REFUSALS=0
             RETIRED_SKIPS=0
@@ -1293,35 +1324,10 @@ jobs:
                   ;;
                 completed|failed|cancelled|interrupted)
                   if [[ "$EXISTING_STATUS" == "completed" && "$TARGET_KIND" == "pr" && -n "$HEAD_SHA" ]]; then
-                    # It finished. If a Hermes review landed while that run was working,
-                    # there is nothing to redo: a deeper key would dispatch a second review
-                    # of the same commit (the same rule the scope step applies before
-                    # dispatching). "Landed while it was working" is a review submitted at
-                    # or after the marker started -- NOT a review whose commit_id is this
-                    # head, which GitHub re-points when the branch is rewritten (#129).
-                    MARKER_STARTED=$(MARKER_RUN="$MARKER_RUN" gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?check_name=$(jq -rn --arg n "$LEDGER_NAME" '$n|@uri')&filter=all&per_page=100" \
-                      --jq '[.check_runs[] | select(.external_id == env.MARKER_RUN) | .started_at] | first // empty' 2>/dev/null || echo "")
-                    LANDED=0
-                    if [[ -n "$MARKER_STARTED" ]]; then
-                      # One line per matching review, counted: the filter runs per page.
-                      # A failed read is NOT "no review landed" and NOT "one landed": we do
-                      # not know, so -- like the unreadable-status branch below -- dispatch
-                      # nothing and say so (a `| wc -l || echo 0` here printed "0" twice on a
-                      # failure, which the check below read as "a review landed", exit 0).
-                      # (Lower bound only, unlike the scope step: this run is over, but its
-                      # marker may not be closed yet, so there is no close time to bound by.)
-                      # stderr is kept so the error says WHY (a 403 and a 429 read very
-                      # differently to whoever is paged); on success gh writes none.
-                      if ! LANDED_LINES=$(MARKER_STARTED="$MARKER_STARTED" gh api --paginate "repos/$REPO/pulls/$TARGET_NUMBER/reviews?per_page=100" \
-                        --jq '.[] | select(.user.login == env.BOT_LOGIN and .submitted_at >= env.MARKER_STARTED and (.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "COMMENTED")) | "landed"' 2>&1); then
-                        # One line: a newline would end the ::error:: annotation, and a following
-                        # line starting with "::" would be parsed as a workflow command.
-                        LANDED_LINES=${LANDED_LINES//$'\n'/ }
-                        echo "::error::Hermes' run for this range completed (run $MARKER_RUN), but the pull request's reviews could not be read (${LANDED_LINES:0:200}), so whether its review landed is unknown — review NOT dispatched. Check the PR and ask again."
-                        exit 1
-                      fi
-                      LANDED=$(printf '%s\n' "$LANDED_LINES" | grep -cx landed || true)
-                    fi
+                    # It finished. If its review landed there is nothing to redo: a deeper key
+                    # would dispatch a second review of the same commit (the same rule the
+                    # scope step applies before dispatching).
+                    check_landed "$MARKER_RUN"
                     if [[ "${LANDED:-0}" != "0" ]]; then
                       echo "::notice::the run Hermes held for this range completed and its review already landed — not dispatching another."
                       exit 0
@@ -1358,18 +1364,26 @@ jobs:
             # it already has. If that run died (a provider quota, a gateway restart), nobody
             # is working on this range, and every later request for this head would replay the
             # same failure. Go under a deeper key derived from the dead run, like the 409 arm
-            # above. A live or completed run is still replayed, and so is one whose status
-            # cannot be read: the poll below reports on it.
+            # above. The same goes for a run that completed without its review landing. A live
+            # run is still replayed, and so is a completed one whose review landed or that no
+            # marker names (then we cannot tell), and one whose status cannot be read: the
+            # poll below reports on it.
             if [[ "$(jq -r '.replayed // false' "$RESP")" == "true" ]]; then
               set +e
               REPLAY_STATUS=$(curl -sS -m 10 "$API_URL/v1/runs/$RUN_ID" \
                 -H "Authorization: Bearer $API_KEY" | jq -r '.status // empty')
               set -e
+              if [[ "$REPLAY_STATUS" == "completed" && "$LEDGER" == "check-run" && "$TARGET_KIND" == "pr" && -n "$HEAD_SHA" ]]; then
+                check_landed "$RUN_ID"
+                if [[ -n "$MARKER_STARTED" && "$LANDED" == "0" ]]; then
+                  REPLAY_STATUS="completed without a review"
+                fi
+              fi
               case "$REPLAY_STATUS" in
-                failed|cancelled|interrupted)
+                failed|cancelled|interrupted|"completed without a review")
                   DEAD_REPLAYS=$(( DEAD_REPLAYS + 1 ))
                   if (( DEAD_REPLAYS >= 10 )); then
-                    echo "::error::Hermes already holds $DEAD_REPLAYS dead runs for this range (last: $RUN_ID, $REPLAY_STATUS) — review NOT dispatched. Fix the cause, then push a new commit and ask again."
+                    echo "::error::Hermes already holds $DEAD_REPLAYS runs for this range that ended without a review (last: $RUN_ID, $REPLAY_STATUS) — review NOT dispatched. Fix the cause, then push a new commit and ask again."
                     exit 1
                   fi
                   echo "::notice::Hermes replayed run $RUN_ID, which had already ended ($REPLAY_STATUS) — starting a fresh one under a deeper key."
