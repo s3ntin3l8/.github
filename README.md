@@ -170,6 +170,7 @@ Native Android and iOS companion application CI with `gomobile` support. Runs JD
 
 ### [Docker-Publish](.github/workflows/docker-publish.yml)
 Multi-arch builds (amd64/arm64), GHCR push, and Cosign signing.
+- **What is built:** the commit that triggered the caller (`github.sha`), or `release-tag`, so a `sha-<commit>` tag holds that commit. A push run that finishes after a newer one leaves `edge` on the newer image.
 - **Signing:** keyless cosign v3 (pinned to `v3.1.3`); the signature is stored as an OCI referrer of the image digest. Verify with `cosign verify <image>@<digest> --certificate-identity 'https://github.com/s3ntin3l8/.github/.github/workflows/docker-publish.yml@refs/heads/main' --certificate-oidc-issuer https://token.actions.githubusercontent.com`. Images signed before the move to v3 (#153) carry a `.sig` tag instead, which v3 still verifies. There is one signature per digest; a transient fault of GitHub's OIDC token endpoint, or a Rekor log-entry conflict, is retried (4 attempts), any other signing error fails at once.
 - **Caller permissions (required):** `contents: read`, `packages: write`, `id-token: write`.
 - **Secrets:** `REGISTRY_USERNAME`/`REGISTRY_TOKEN` (optional; falls back to `GITHUB_TOKEN`) — pass via `secrets: inherit`. `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` (optional) authenticate base-image pulls from Docker Hub; without them pulls are anonymous and may hit the rate limit (429). Use a read-only ("Public Repo Read-only") access token.

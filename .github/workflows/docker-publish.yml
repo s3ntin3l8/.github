@@ -239,10 +239,12 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: echo "slug=$(printf '%s' "$PLATFORM" | tr '/' '-')" >> "$GITHUB_OUTPUT"
 
+      # `github.sha`, never `github.ref`: a branch ref is resolved when the job starts, so
+      # a run could build a later merge and still tag it `sha-<its own commit>`.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.release-tag || github.ref }}
+          ref: ${{ inputs.release-tag || github.sha }}
           persist-credentials: false
 
       # Resolve the commit that was ACTUALLY checked out and hand it to the build as
@@ -533,13 +535,42 @@ jobs:
         run: |
           echo "tag=$(printf '%s' "$RELEASE_TAG" | sed -E 's/^.*-(v[0-9].*)$/\1/')" >> "$GITHUB_OUTPUT"
 
+      # Push runs build their own commit and can finish out of order, so an older run must
+      # not take `edge` back. It compares with the revision `edge` carries now, rather than
+      # with the branch tip, which may be a commit that publishes no image. Anything that
+      # cannot be determined (no `edge` yet, a failed lookup, no `gh` on a self-hosted runner)
+      # moves `edge` as before. Skipped with `release-tag`, where `github.sha` is not what was built.
+      - name: Keep edge from moving backwards
+        id: edge
+        if: ${{ inputs.push-edge && github.event_name == 'push' && !inputs.release-tag }}
+        env:
+          IMAGE_NAME: ${{ inputs.image-name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          current=""
+          if image=$(docker buildx imagetools inspect "${REGISTRY}/${IMAGE_NAME}:edge" --format '{{json .Image}}' 2>/dev/null); then
+            current=$(jq -r 'first(.. | objects | ."org.opencontainers.image.revision"? // empty)' <<< "$image") || current=""
+            [ -n "$current" ] || echo "::warning::edge carries no revision label; moving edge"
+          fi
+          if [ -n "$current" ] && [ "$current" != "$GITHUB_SHA" ]; then
+            if status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...${current}" --jq .status); then
+              if [ "$status" = ahead ]; then
+                echo "::notice::edge already holds ${current}, newer than ${GITHUB_SHA}: leaving it"
+                echo "stale=true" >> "$GITHUB_OUTPUT"
+              fi
+            else
+              echo "::warning::could not compare ${GITHUB_SHA} with ${current}; moving edge"
+            fi
+          fi
+
       - name: Extract metadata (tags)
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ inputs.image-name }}
           tags: |
-            type=raw,value=edge,enable=${{ inputs.push-edge }}
+            type=raw,value=edge,enable=${{ inputs.push-edge && steps.edge.outputs.stale != 'true' }}
             type=semver,pattern={{version}},value=${{ steps.semver.outputs.tag }},enable=${{ inputs.push-release && inputs.release-channel == 'stable' }}
             type=semver,pattern={{major}}.{{minor}},value=${{ steps.semver.outputs.tag }},enable=${{ inputs.push-release && inputs.release-channel == 'stable' }}
             type=raw,value=latest,enable=${{ inputs.push-release && inputs.release-channel == 'stable' }}
@@ -574,7 +605,7 @@ jobs:
         if: ${{ inputs.audit-command != '' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.release-tag || github.ref }}
+          ref: ${{ inputs.release-tag || github.sha }}
           persist-credentials: false
 
       - name: Assemble the candidate image

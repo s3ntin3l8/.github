@@ -39,6 +39,9 @@ cat > "$TMP/bin/docker" <<'DOCKER'
 echo "docker $*" >> "$CALL_LOG"
 case "$*" in
   "buildx imagetools create"*) exit 0 ;;
+  "buildx imagetools inspect"*"{{json .Image}}"*)
+    [ -n "${FAKE_EDGE_REV:-}" ] || exit 1
+    printf '{"linux/amd64":{"config":{"Labels":{"org.opencontainers.image.revision":"%s"}}}}\n' "$FAKE_EDGE_REV" ;;
   "buildx imagetools inspect"*)
     ref=$4
     case "$ref" in
@@ -73,6 +76,12 @@ esac
 COSIGN
 # Retries would otherwise sleep 10+20+30 s per case.
 printf '#!/usr/bin/env bash\necho "sleep $*" >> "$CALL_LOG"\n' > "$TMP/bin/sleep"
+cat > "$TMP/bin/gh" <<'GH'
+#!/usr/bin/env bash
+echo "gh $*" >> "$CALL_LOG"
+[ "${FAKE_COMPARE:-}" = error ] && exit 1
+echo "${FAKE_COMPARE:-behind}"
+GH
 # The audit command: records its arguments and fails on request.
 cat > "$TMP/bin/fake-audit" <<'AUDIT'
 #!/usr/bin/env bash
@@ -233,6 +242,19 @@ for pair in ':min' 'min:min' 'max:max' 'off:off' 'MAX:' 'all:'; do
   check "cache-mode '${pair%%:*}' -> ${want:-rejected}" $?
   end_case
 done
+
+echo "k) edge never moves back to an older commit"
+# <edge revision>:<compare status of built...edge>:<stale?>
+for c in '::no' 'new1:ahead:yes' 'old1:behind:no' 'div1:diverged:no' 'new1:error:no' 'self:ahead:no'; do
+  IFS=: read -r rev status want <<< "$c"
+  new_case
+  export FAKE_EDGE_REV="$rev" FAKE_COMPARE="$status" GITHUB_SHA=self GITHUB_REPOSITORY=o/img
+  run_flow "Keep edge from moving backwards"; check "step succeeds (${rev:-no edge}, ${status:--})" $?
+  got=no; grep -qx 'stale=true' "$GITHUB_OUTPUT" && got=yes
+  [ "$got" = "$want" ]; check "  stale=$want" $?
+  end_case
+done
+unset FAKE_EDGE_REV FAKE_COMPARE
 
 echo
 echo "passed: $PASS, failed: $FAIL"
