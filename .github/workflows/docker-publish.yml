@@ -538,17 +538,21 @@ jobs:
       # Push runs build their own commit and can finish out of order, so an older run must
       # not take `edge` back. It compares with the revision `edge` carries now, rather than
       # with the branch tip, which may be a commit that publishes no image. Anything that
-      # cannot be determined (no `edge` yet, a failed lookup) moves `edge` as before.
+      # cannot be determined (no `edge` yet, a failed lookup, no `gh` on a self-hosted runner)
+      # moves `edge` as before. Skipped with `release-tag`, where `github.sha` is not what was built.
       - name: Keep edge from moving backwards
         id: edge
-        if: ${{ inputs.push-edge && github.event_name == 'push' }}
+        if: ${{ inputs.push-edge && github.event_name == 'push' && !inputs.release-tag }}
         env:
           IMAGE_NAME: ${{ inputs.image-name }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
-          current=$(docker buildx imagetools inspect "${REGISTRY}/${IMAGE_NAME}:edge" --format '{{json .Image}}' 2>/dev/null \
-            | jq -r 'first(.. | objects | ."org.opencontainers.image.revision"? // empty)' 2>/dev/null) || current=""
+          current=""
+          if image=$(docker buildx imagetools inspect "${REGISTRY}/${IMAGE_NAME}:edge" --format '{{json .Image}}' 2>/dev/null); then
+            current=$(jq -r 'first(.. | objects | ."org.opencontainers.image.revision"? // empty)' <<< "$image") || current=""
+            [ -n "$current" ] || echo "::warning::edge carries no revision label; moving edge"
+          fi
           if [ -n "$current" ] && [ "$current" != "$GITHUB_SHA" ]; then
             if status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...${current}" --jq .status); then
               if [ "$status" = ahead ]; then
