@@ -67,6 +67,11 @@ on:
         required: false
         type: boolean
         default: true
+      timeout-minutes:
+        description: "Timeout of the type-and-test job. Raise it for a suite that needs longer than the default, e.g. on the smaller runners a private repository gets."
+        required: false
+        type: number
+        default: 15
     secrets:
       CODECOV_TOKEN:
         required: false
@@ -99,7 +104,7 @@ jobs:
   # separate `lint` job above — this job no longer lints, hence the name.
   type-and-test:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     env:
       # run-tests, except on a release-please pull request (README.md, "Release pull requests").
       RUN_TESTS: >-
