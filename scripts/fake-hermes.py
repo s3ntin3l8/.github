@@ -33,6 +33,9 @@ STATE = {
     # A sequence of dispatch codes, e.g. [409, 202]: the first dispatch
     # answers 409, the second 202. dispatch_code is the fallback.
     "dispatch_codes": [],
+    # Runs the first dispatches replay, e.g. ["run_dead"]: the first dispatch answers
+    # 202 with that run and "replayed": true, the next ones start a new run.
+    "replay_runs": [],
     # The error code a 409 carries: "idempotency_key_conflict" (the key holds a
     # different body), "admission_conflict" (the session refused the turn) or
     # "not_found" / "session_deleted" (the session was pruned and its id is fenced).
@@ -117,6 +120,10 @@ class Handler(BaseHTTPRequestHandler):
             if code == 429:
                 self._send(429, {"error": {"message": "Too many concurrent runs (max 10)",
                                            "code": "rate_limit_exceeded"}})
+                return
+            replay_runs = STATE.get("replay_runs") or []
+            if index < len(replay_runs):
+                self._send(code, {"run_id": replay_runs[index], "status": "started", "replayed": True})
                 return
             self._send(code, {"run_id": "run_new123", "status": "started", "replayed": STATE.get("replayed", False)})
             return

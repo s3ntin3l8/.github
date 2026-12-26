@@ -149,7 +149,7 @@ case "$joined" in
     # next round has to continue in.
     second=''
     if [[ -n "${FAKE_MARKER2_SESSION:-}" ]]; then
-      second=',{"id":'"${FAKE_MARKER2_ID:-800}"',"name":"'"${LEDGER_NAME:-Hermes review}"'","external_id":"'"${FAKE_MARKER2_RUN-run_old}"'","output":{"summary":"session: '"$FAKE_MARKER2_SESSION"'"}}'
+      second=',{"id":'"${FAKE_MARKER2_ID:-800}"',"name":"'"${LEDGER_NAME:-Hermes review}"'","external_id":"'"${FAKE_MARKER2_RUN-run_old}"'","started_at":"'"${FAKE_MARKER2_STARTED:-2026-01-01T00:00:00Z}"'","output":{"summary":"session: '"$FAKE_MARKER2_SESSION"'"}}'
     fi
     runs='{"total_count":2,"check_runs":[{"id":'"${FAKE_MARKER_ID:-900}"',"name":"'"${LEDGER_NAME:-Hermes review}"'","external_id":"'"${FAKE_MARKER_RUN-run_dead}"'","started_at":"'"${FAKE_MARKER_STARTED:-2026-01-01T00:00:00Z}"'","output":{"summary":"'"${FAKE_MARKER_SESSION:+session: $FAKE_MARKER_SESSION}"'"}}'"$second"']}'
     filter=""
@@ -561,6 +561,92 @@ grep -q '"idempotency_key": "hermes-review:acme/widgets#42@..head111#run_dead"' 
        echo "        --- gh log:"; sed 's/^/        /' "$GH_LOG" | tail -8; \
        echo "        --- step log:"; sed 's/^/        /' "$TMP/log.409" | tail -8; \
        echo "        --- requests:"; sed 's/^/        /' "$TMP/requests.log" | cut -c1-120 | head -4; }
+stop_fake
+
+echo "== a replayed run that died is retried under a deeper key =="
+# The same body under the same key is answered 202 + "replayed", not 409.
+posts() { grep -c '"path": "/v1/runs", "idempotency_key"' "$TMP/requests.log"; }
+for dead in failed cancelled interrupted; do
+  : > "$TMP/requests.log"
+  start_fake '{"run_statuses":{"run_dead":"'"$dead"'"},"run_status":"completed","replay_runs":["run_dead"],"request_log":"'"$TMP"'/requests.log"}'
+  ( set -uo pipefail; . "$TMP/run.sh" ) > "$TMP/log.replay" 2>&1; rc=$?
+  [[ $rc -eq 0 && $(posts) -eq 2 ]] \
+    && grep -q '"idempotency_key": "hermes-review:acme/widgets#42@..head111#run_dead"' "$TMP/requests.log" \
+    && grep -q "Hermes run run_new123 completed" "$TMP/log.replay" \
+    && check "a replayed run that ended $dead is retried under a deeper key, and the new run is polled" yes \
+    || { check "a replayed run that ended $dead is retried under a deeper key, and the new run is polled" no; sed 's/^/        /' "$TMP/log.replay" | tail -6; }
+  stop_fake
+done
+
+: > "$TMP/requests.log"
+start_fake '{"run_statuses":{"d1":"failed","d2":"failed","d3":"failed","d4":"failed"},"run_status":"completed","replay_runs":["d1","d2","d3","d4"],"request_log":"'"$TMP"'/requests.log"}'
+( set -uo pipefail; . "$TMP/run.sh" ) > "$TMP/log.replay" 2>&1; rc=$?
+[[ $rc -eq 0 && $(posts) -eq 5 ]] && grep -q 'head111#d1#d2#d3#d4"' "$TMP/requests.log" \
+  && check "several dead runs are walked past, without eating the three key-conflict attempts" yes \
+  || { check "several dead runs are walked past, without eating the three key-conflict attempts" no; sed 's/^/        /' "$TMP/log.replay" | tail -6; }
+stop_fake
+
+: > "$TMP/requests.log"
+start_fake '{"run_status":"failed","replay_runs":["d1","d2","d3","d4","d5","d6","d7","d8","d9","d10","d11"],"request_log":"'"$TMP"'/requests.log"}'
+( set -uo pipefail; . "$TMP/run.sh" ) > "$TMP/log.replay" 2>&1; rc=$?
+[[ $rc -ne 0 && $(posts) -eq 10 ]] && grep -q "NOT dispatched" "$TMP/log.replay" \
+  && check "the walk past dead runs is bounded, and says the review was NOT dispatched" yes \
+  || { check "the walk past dead runs is bounded, and says the review was NOT dispatched" no; sed 's/^/        /' "$TMP/log.replay" | tail -6; }
+stop_fake
+
+: > "$TMP/requests.log"
+start_fake '{"run_status":"completed","replay_runs":["run_done"],"request_log":"'"$TMP"'/requests.log"}'
+( set -uo pipefail; . "$TMP/run.sh" ) > "$TMP/log.replay" 2>&1; rc=$?
+[[ $rc -eq 0 && $(posts) -eq 1 ]] && grep -q "Hermes replayed the existing run run_done" "$TMP/log.replay" \
+  && check "a replayed run that completed is not dispatched again" yes \
+  || { check "a replayed run that completed is not dispatched again" no; sed 's/^/        /' "$TMP/log.replay" | tail -6; }
+stop_fake
+
+# With a marker, the workflow can tell whether that run's review landed.
+export FAKE_MARKER_RUN="run_done"
+: > "$TMP/requests.log"
+start_fake '{"run_status":"completed","replay_runs":["run_done"],"request_log":"'"$TMP"'/requests.log"}'
+( set -uo pipefail; . "$TMP/run.sh" ) > "$TMP/log.replay" 2>&1; rc=$?
+[[ $rc -eq 0 && $(posts) -eq 1 ]] \
+  && check "a replayed run whose review landed is not dispatched again" yes \
+  || { check "a replayed run whose review landed is not dispatched again" no; sed 's/^/        /' "$TMP/log.replay" | tail -6; }
+stop_fake
+
+: > "$TMP/requests.log"; export FAKE_REVIEW_AT="2025-12-31T00:00:00Z"
+start_fake '{"run_status":"completed","replay_runs":["run_done"],"request_log":"'"$TMP"'/requests.log"}'
+( set -uo pipefail; . "$TMP/run.sh" ) > "$TMP/log.replay" 2>&1; rc=$?
+[[ $rc -eq 0 && $(posts) -eq 2 ]] && grep -q 'head111#run_done"' "$TMP/requests.log" \
+  && check "a replayed run that completed without a review is retried under a deeper key" yes \
+  || { check "a replayed run that completed without a review is retried under a deeper key" no; sed 's/^/        /' "$TMP/log.replay" | tail -6; }
+stop_fake
+
+# An extra marker, written by an earlier replay after the review had landed.
+: > "$TMP/requests.log"; export FAKE_REVIEW_AT="2026-01-02T00:00:00Z" FAKE_MARKER_STARTED="2026-01-03T00:00:00Z"
+export FAKE_MARKER2_RUN="run_done" FAKE_MARKER2_SESSION="x" FAKE_MARKER2_STARTED="2026-01-01T00:00:00Z"
+start_fake '{"run_status":"completed","replay_runs":["run_done"],"request_log":"'"$TMP"'/requests.log"}'
+( set -uo pipefail; . "$TMP/run.sh" ) > "$TMP/log.replay" 2>&1; rc=$?
+[[ $rc -eq 0 && $(posts) -eq 1 ]] \
+  && check "a later marker of the same run does not hide the review that landed" yes \
+  || { check "a later marker of the same run does not hide the review that landed" no; sed 's/^/        /' "$TMP/log.replay" | tail -6; }
+stop_fake
+unset FAKE_MARKER2_RUN FAKE_MARKER2_SESSION FAKE_MARKER2_STARTED FAKE_MARKER_STARTED FAKE_REVIEW_AT
+
+: > "$TMP/requests.log"; export FAKE_REVIEWS_FAIL=1
+start_fake '{"run_status":"completed","replay_runs":["run_done"],"request_log":"'"$TMP"'/requests.log"}'
+( set -uo pipefail; . "$TMP/run.sh" ) > "$TMP/log.replay" 2>&1; rc=$?
+[[ $rc -ne 0 && $(posts) -eq 1 ]] && grep -q "NOT dispatched" "$TMP/log.replay" \
+  && check "a replayed run whose review cannot be looked up fails and is not dispatched again" yes \
+  || { check "a replayed run whose review cannot be looked up fails and is not dispatched again" no; sed 's/^/        /' "$TMP/log.replay" | tail -6; }
+stop_fake
+unset FAKE_REVIEWS_FAIL
+export FAKE_MARKER_RUN="run_dead"
+
+: > "$TMP/requests.log"
+start_fake '{"replay_runs":["unknown-run"],"request_log":"'"$TMP"'/requests.log"}'
+( set -uo pipefail; . "$TMP/run.sh" ) > "$TMP/log.replay" 2>&1; rc=$?
+[[ $rc -ne 0 && $(posts) -eq 1 ]] \
+  && check "a replayed run whose status cannot be read is not dispatched again" yes \
+  || { check "a replayed run whose status cannot be read is not dispatched again" no; sed 's/^/        /' "$TMP/log.replay" | tail -6; }
 stop_fake
 
 echo "== a stuck session is retried in a fresh one =="
