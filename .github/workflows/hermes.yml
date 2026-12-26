@@ -68,7 +68,7 @@ jobs:
       github.event.pull_request.draft == false
     permissions:
       contents: read # all gh calls in the callee use the Hermes App token
-    uses: s3ntin3l8/.github/.github/workflows/hermes-review.yml@a04684ee3277e33dbfa544e2f0c2d90fb64e9e40 # pinned 2026-12-13 (#211)
+    uses: s3ntin3l8/.github/.github/workflows/hermes-review.yml@844d9885e095858d751e512423b6b75a2c3c684e # pinned 2026-12-26 (#269)
     with:
       mode: auto # review on trigger, no @mention needed
       mention-trigger: s3ntin3l8-hermes
@@ -92,7 +92,7 @@ jobs:
       contains(fromJSON('["MEMBER", "OWNER", "COLLABORATOR"]'), github.event.comment.author_association)
     permissions:
       contents: read # all gh calls in the callee use the Hermes App token
-    uses: s3ntin3l8/.github/.github/workflows/hermes-review.yml@a04684ee3277e33dbfa544e2f0c2d90fb64e9e40 # pinned 2026-12-13 (#211)
+    uses: s3ntin3l8/.github/.github/workflows/hermes-review.yml@844d9885e095858d751e512423b6b75a2c3c684e # pinned 2026-12-26 (#269)
     with:
       mention-trigger: s3ntin3l8-hermes # mode: on-demand is the reusable workflow's default
       hermes-use-runs: true
