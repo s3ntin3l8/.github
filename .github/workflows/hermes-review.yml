@@ -1096,7 +1096,8 @@ jobs:
           # (PR, base..head) means a second @mention on the same head replays the run that
           # is already there instead of queueing a second review of the same diff. (The
           # key used to carry the workflow run id + attempt, so every mention dispatched
-          # a fresh review — the queueing this protocol exists to prevent.) The body is a
+          # a fresh review — the queueing this protocol exists to prevent.) A replayed run
+          # that DIED is the exception: see the replay check in the loop below. The body is a
           # pure function of the key, because Hermes fingerprints the request body: a
           # different body under the same key is a 409 conflict, not a replay.
           if [[ "$USE_RUNS" == "true" ]]; then
@@ -1135,6 +1136,7 @@ jobs:
             ATTEMPT=0
             STUCK_REFUSALS=0
             RETIRED_SKIPS=0
+            DEAD_REPLAYS=0
             while (( ATTEMPT < 3 )); do
             ATTEMPT=$(( ATTEMPT + 1 ))
             set +e
@@ -1351,6 +1353,35 @@ jobs:
             if [[ -z "$RUN_ID" ]]; then
               echo "::error::Hermes accepted the request but returned no run_id — cannot track the review."
               exit 1
+            fi
+            # The same body under the same key is not a 409: Hermes answers 202 with the run
+            # it already has. If that run died (a provider quota, a gateway restart), nobody
+            # is working on this range, and every later request for this head would replay the
+            # same failure. Go under a deeper key derived from the dead run, like the 409 arm
+            # above. A live or completed run is still replayed, and so is one whose status
+            # cannot be read: the poll below reports on it.
+            if [[ "$(jq -r '.replayed // false' "$RESP")" == "true" ]]; then
+              set +e
+              REPLAY_STATUS=$(curl -sS -m 10 "$API_URL/v1/runs/$RUN_ID" \
+                -H "Authorization: Bearer $API_KEY" | jq -r '.status // empty')
+              set -e
+              case "$REPLAY_STATUS" in
+                failed|cancelled|interrupted)
+                  DEAD_REPLAYS=$(( DEAD_REPLAYS + 1 ))
+                  if (( DEAD_REPLAYS >= 10 )); then
+                    echo "::error::Hermes already holds $DEAD_REPLAYS dead runs for this range (last: $RUN_ID, $REPLAY_STATUS) — review NOT dispatched. Fix the cause, then push a new commit and ask again."
+                    exit 1
+                  fi
+                  echo "::notice::Hermes replayed run $RUN_ID, which had already ended ($REPLAY_STATUS) — starting a fresh one under a deeper key."
+                  IDEMPOTENCY_KEY="$IDEMPOTENCY_KEY#$RUN_ID"
+                  bound_idempotency_key
+                  RUN_ID=""
+                  # Each failed request adds one dead run to walk past, which says nothing
+                  # about key conflicts: refund the attempt, DEAD_REPLAYS is the bound.
+                  ATTEMPT=$(( ATTEMPT - 1 ))
+                  continue
+                  ;;
+              esac
             fi
             break
             done

@@ -563,6 +563,53 @@ grep -q '"idempotency_key": "hermes-review:acme/widgets#42@..head111#run_dead"' 
        echo "        --- requests:"; sed 's/^/        /' "$TMP/requests.log" | cut -c1-120 | head -4; }
 stop_fake
 
+echo "== a replayed run that died is retried under a deeper key =="
+# The same body under the same key is answered 202 + "replayed", not 409.
+posts() { grep -c '"path": "/v1/runs", "idempotency_key"' "$TMP/requests.log"; }
+for dead in failed cancelled interrupted; do
+  : > "$TMP/requests.log"
+  start_fake '{"run_statuses":{"run_dead":"'"$dead"'"},"run_status":"completed","replay_runs":["run_dead"],"request_log":"'"$TMP"'/requests.log"}'
+  ( set -uo pipefail; . "$TMP/run.sh" ) > "$TMP/log.replay" 2>&1; rc=$?
+  [[ $rc -eq 0 && $(posts) -eq 2 ]] \
+    && grep -q '"idempotency_key": "hermes-review:acme/widgets#42@..head111#run_dead"' "$TMP/requests.log" \
+    && grep -q "Hermes run run_new123 completed" "$TMP/log.replay" \
+    && check "a replayed run that ended $dead is retried under a deeper key, and the new run is polled" yes \
+    || { check "a replayed run that ended $dead is retried under a deeper key, and the new run is polled" no; sed 's/^/        /' "$TMP/log.replay" | tail -6; }
+  stop_fake
+done
+
+: > "$TMP/requests.log"
+start_fake '{"run_statuses":{"d1":"failed","d2":"failed","d3":"failed","d4":"failed"},"run_status":"completed","replay_runs":["d1","d2","d3","d4"],"request_log":"'"$TMP"'/requests.log"}'
+( set -uo pipefail; . "$TMP/run.sh" ) > "$TMP/log.replay" 2>&1; rc=$?
+[[ $rc -eq 0 && $(posts) -eq 5 ]] && grep -q 'head111#d1#d2#d3#d4"' "$TMP/requests.log" \
+  && check "several dead runs are walked past, without eating the three key-conflict attempts" yes \
+  || { check "several dead runs are walked past, without eating the three key-conflict attempts" no; sed 's/^/        /' "$TMP/log.replay" | tail -6; }
+stop_fake
+
+: > "$TMP/requests.log"
+start_fake '{"run_status":"failed","replay_runs":["d1","d2","d3","d4","d5","d6","d7","d8","d9","d10","d11"],"request_log":"'"$TMP"'/requests.log"}'
+( set -uo pipefail; . "$TMP/run.sh" ) > "$TMP/log.replay" 2>&1; rc=$?
+[[ $rc -ne 0 && $(posts) -eq 10 ]] && grep -q "NOT dispatched" "$TMP/log.replay" \
+  && check "the walk past dead runs is bounded, and says the review was NOT dispatched" yes \
+  || { check "the walk past dead runs is bounded, and says the review was NOT dispatched" no; sed 's/^/        /' "$TMP/log.replay" | tail -6; }
+stop_fake
+
+: > "$TMP/requests.log"
+start_fake '{"run_status":"completed","replay_runs":["run_done"],"request_log":"'"$TMP"'/requests.log"}'
+( set -uo pipefail; . "$TMP/run.sh" ) > "$TMP/log.replay" 2>&1; rc=$?
+[[ $rc -eq 0 && $(posts) -eq 1 ]] && grep -q "Hermes replayed the existing run run_done" "$TMP/log.replay" \
+  && check "a replayed run that completed is not dispatched again" yes \
+  || { check "a replayed run that completed is not dispatched again" no; sed 's/^/        /' "$TMP/log.replay" | tail -6; }
+stop_fake
+
+: > "$TMP/requests.log"
+start_fake '{"replay_runs":["unknown-run"],"request_log":"'"$TMP"'/requests.log"}'
+( set -uo pipefail; . "$TMP/run.sh" ) > "$TMP/log.replay" 2>&1; rc=$?
+[[ $rc -ne 0 && $(posts) -eq 1 ]] \
+  && check "a replayed run whose status cannot be read is not dispatched again" yes \
+  || { check "a replayed run whose status cannot be read is not dispatched again" no; sed 's/^/        /' "$TMP/log.replay" | tail -6; }
+stop_fake
+
 echo "== a stuck session is retried in a fresh one =="
 export FAKE_MARKER_RUN="run_dead"
 start_fake '{"run_statuses":{"run_dead":"failed"},"dispatch_codes":[409,202],"conflict_code":"admission_conflict","request_log":"'"$TMP"'/requests.log"}'
