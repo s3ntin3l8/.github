@@ -25,6 +25,14 @@ on:
         required: false
         type: string
         default: ''
+      skip-superseded:
+        description: >-
+          Leave the run alone once a newer run of the same workflow, branch and event exists.
+          Set it for CI on a branch: the re-run would check an old commit and, in a shared
+          concurrency group, take the place of the newer run that waits there.
+        required: false
+        type: boolean
+        default: false
       runner:
         description: "Runner label. Defaults to GitHub-hosted."
         required: false
@@ -49,6 +57,7 @@ jobs:
           RUN_ID: ${{ inputs.run-id }}
           MAX_ATTEMPTS: ${{ inputs.max-attempts }}
           IGNORE_JOBS: ${{ inputs.ignore-jobs }}
+          SKIP_SUPERSEDED: ${{ inputs.skip-superseded }}
           # Ten minutes short of timeout-minutes, so that giving up is an error
           # with the recovery command and not a silent timeout.
           DEADLINE_SECONDS: '20400'
@@ -67,9 +76,10 @@ jobs:
           # Sets RESPONSE. A lookup that keeps failing ends the script: it must never
           # read as "never acquired". Not called in $(...), so that the exit applies.
           read_api() {
-            local try
+            local try pages=(--paginate)
+            if [ "${2:-}" = one-page ]; then pages=(); fi
             for try in 1 2 3; do
-              if RESPONSE=$(timeout 60 gh api --paginate "$1"); then return 0; fi
+              if RESPONSE=$(timeout 60 gh api ${pages[@]+"${pages[@]}"} "$1"); then return 0; fi
               echo "Lookup failed (try $try of 3): $1"
               if [ "$try" -lt 3 ]; then sleep 10; fi
             done
@@ -149,8 +159,27 @@ jobs:
             fi
           }
 
+          # Returns 0 if a newer run of the same workflow, branch and event exists. One page
+          # is enough: runs are listed newest first.
+          superseded() {
+            local own workflow branch event newest
+            read_api "repos/$REPO/actions/runs/$RUN_ID"
+            own=$(jq -r '.run_number' <<<"$RESPONSE")
+            workflow=$(jq -r '.workflow_id' <<<"$RESPONSE")
+            branch=$(jq -r '.head_branch // "" | @uri' <<<"$RESPONSE")
+            [ -n "$branch" ] || give_up "The run names no branch, so a newer run cannot be looked up."
+            event=$(jq -r '.event' <<<"$RESPONSE")
+            read_api "repos/$REPO/actions/workflows/$workflow/runs?branch=$branch&event=$event&per_page=1" one-page
+            newest=$(jq -r '.workflow_runs[0].run_number' <<<"$RESPONSE")
+            [[ $own =~ ^[0-9]+$ && $newest =~ ^[0-9]+$ ]] || give_up "Could not tell whether a newer run exists."
+            [ "$newest" -gt "$own" ]
+          }
+
           read_run
           while only_unacquired; do
+            if [ "$SKIP_SUPERSEDED" = true ] && superseded; then
+              echo "Leaving the run alone: a newer run of this workflow exists."; break
+            fi
             if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
               give_up "Still no runner at attempt $attempt (max-attempts: $MAX_ATTEMPTS)."
             fi

@@ -194,6 +194,7 @@ Re-runs the failed jobs of a finished run when its only problem is that GitHub h
   - `run-id` (required): the run to look at.
   - `max-attempts` (default `6`): compared with the run's `run_attempt`, so manual re-runs count too.
   - `ignore-jobs` (default empty): newline list of bash globs of job names that fail only as a consequence, such as a check for missing release files. A job inside a reusable workflow is named `caller job / job`.
+  - `skip-superseded` (default `false`): leave the run alone once a newer run of the same workflow, branch and event exists. Set it for CI on a branch such as `main`: a re-run of an older commit joins the same concurrency group and can push out the newer run waiting there. Leave it off for releases, where every run has its own files to publish.
   - `runner` (default `ubuntu-latest`).
 - **Left alone (the job succeeds and logs why):** a job that really failed, a run a person cancelled, or a cancelled job without that annotation, even one matching `ignore-jobs`. Matrix legs cancelled by `fail-fast` count as cancelled, so set `fail-fast: false` on a matrix you want re-run.
 - **Gives up with an error** naming `gh run rerun <run id> --failed` at `max-attempts`, shortly before its 350-minute timeout, or when the API keeps failing.
