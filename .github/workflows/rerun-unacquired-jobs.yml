@@ -79,7 +79,7 @@ jobs:
             local try pages=(--paginate)
             if [ "${2:-}" = one-page ]; then pages=(); fi
             for try in 1 2 3; do
-              if RESPONSE=$(timeout 60 gh api "${pages[@]}" "$1"); then return 0; fi
+              if RESPONSE=$(timeout 60 gh api ${pages[@]+"${pages[@]}"} "$1"); then return 0; fi
               echo "Lookup failed (try $try of 3): $1"
               if [ "$try" -lt 3 ]; then sleep 10; fi
             done
@@ -166,7 +166,8 @@ jobs:
             read_api "repos/$REPO/actions/runs/$RUN_ID"
             own=$(jq -r '.run_number' <<<"$RESPONSE")
             workflow=$(jq -r '.workflow_id' <<<"$RESPONSE")
-            branch=$(jq -r '.head_branch | @uri' <<<"$RESPONSE")
+            branch=$(jq -r '.head_branch // "" | @uri' <<<"$RESPONSE")
+            [ -n "$branch" ] || give_up "The run names no branch, so a newer run cannot be looked up."
             event=$(jq -r '.event' <<<"$RESPONSE")
             read_api "repos/$REPO/actions/workflows/$workflow/runs?branch=$branch&event=$event&per_page=1" one-page
             newest=$(jq -r '.workflow_runs[0].run_number' <<<"$RESPONSE")

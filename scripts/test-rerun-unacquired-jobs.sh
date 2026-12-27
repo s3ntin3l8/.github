@@ -194,6 +194,7 @@ attempt 1 completed failure; unacquired 1 mac
 SKIP=true FAKE_FAIL=/workflows/ run_case
 check "API error on the newer-run lookup: fails" [ "$RC" -eq 1 ]
 check "API error on the newer-run lookup: no re-run" [ "$RERUNS" -eq 0 ]
+check "API error on the newer-run lookup: retried" [ "$(grep -c /workflows/ <<<"$CALLS")" -ge 3 ]
 
 for path in actions/runs/42 /jobs /annotations; do
   reset
