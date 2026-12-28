@@ -94,6 +94,49 @@ check "retention: inside a shorter window still kept" has "pr-7/index.html"
 publish SLOT=pr-8 KEEP_CLOSED_DAYS=x
 check "retention: a non-numeric window is refused" rc 1
 
+# A site of 3 MB reports under a small limit. pr-9 was closed longest ago although its number is the highest.
+big_site() {
+  fresh "$1"
+  head -c 3000000 /dev/urandom > "$STATE/report/head/a.desktop.dark.png"
+  printf '<img src="head/a.desktop.dark.png">\n' > "$STATE/report/index.html"
+  printf '3\n4\n5\n9\n' > "$STATE/open"
+  for s in main pr-3 pr-4 pr-5 pr-9; do publish SLOT="$s"; done
+  printf '3\n' > "$STATE/open"
+  printf '4 %s %s\n9 %s %s\n5 %s %s\n' "$(ago 2)" "$(ago 0)" "$(ago 3)" "$(ago 0)" "$(ago 1)" "$(ago 0)" > "$STATE/closed"
+}
+big_site size
+publish SLOT=pr-3 MAX_SITE_MB=100
+check "size: below the limit nothing is dropped" bash -c "[ \"\$(git --git-dir='$STATE/remote.git' ls-tree --name-only $REF | grep -cE '^(main|pr-[3459])\$')\" = 5 ]"
+publish SLOT=pr-3 MAX_SITE_MB=13
+check "size: the report closed longest ago goes first" hasnt "pr-9/index.html"
+check "size: one closed later stays once the site fits" has "pr-4/index.html"
+check "size: and so does the newest" has "pr-5/index.html"
+check "size: the index does not link the dropped report" bash -c "! git --git-dir='$STATE/remote.git' show $REF:index.html | grep -q pr-9"
+check "size: the log names the report and the limit" grep -q 'dropped pr-9 .*limit of 13 MB' "$STATE/stdout"
+publish SLOT=pr-5 MAX_SITE_MB=1
+check "size: over the limit with nothing left to drop succeeds" rc 0
+check "size: every other closed report is dropped" hasnt "pr-4/index.html"
+check "size: the published slot stays, although closed" has "pr-5/index.html"
+check "size: an open PR's report stays" has "pr-3/index.html"
+check "size: main stays" has "main/index.html"
+for v in x 0 -5; do
+  publish SLOT=pr-3 MAX_SITE_MB="$v"
+  check "size: a limit of $v is refused" rc 1
+done
+
+big_site size-unreadable
+touch "$STATE/closed-fails"
+publish SLOT=pr-3 MAX_SITE_MB=1
+check "size: pull requests unreadable, nothing is dropped" bash -c "grep -qx 0 '$STATE/rc' && [ \"\$(git --git-dir='$STATE/remote.git' ls-tree --name-only $REF | grep -cE '^(main|pr-[3459])\$')\" = 5 ]"
+
+# Another publish wins the race: the first push is refused, and the retry applies the limit to the site it read again.
+big_site size-retry
+printf '#!/usr/bin/env bash\n[ -e "%s/raced" ] || { touch "%s/raced"; exit 1; }\n' "$STATE" "$STATE" > "$STATE/remote.git/hooks/pre-receive"
+chmod +x "$STATE/remote.git/hooks/pre-receive"
+publish SLOT=pr-3 MAX_SITE_MB=13
+check "size: the limit holds after a lost push" bash -c "grep -q 'attempt 2' '$STATE/stdout' && [ \"\$(grep -c 'dropped pr-9' '$STATE/stdout')\" = 2 ]"
+check "size: nothing but the oldest went" bash -c "! git --git-dir='$STATE/remote.git' cat-file -e $REF:pr-9 2>/dev/null && git --git-dir='$STATE/remote.git' cat-file -e $REF:pr-4"
+
 fresh closed-unreadable
 publish SLOT=pr-7
 printf '8\n' > "$STATE/open"; touch "$STATE/closed-fails"
