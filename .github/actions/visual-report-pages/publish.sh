@@ -224,9 +224,9 @@ done
 
 # GitHub's limit for a Pages site; past it a deployment may run into its 10-minute timeout.
 if [ "$size" -ge 1000 ]; then
-  if [ -n "$KEEP_ALL" ]; then why="The pull requests could not be listed, so no old report was dropped; the next publish tries again."
+  if [ -n "$KEEP_ALL" ]; then why="The pull requests could not be listed completely, so no old report was dropped."
   elif [ "$size" -le "$MAX_SITE_MB" ]; then why="Lower max-site-mb."
-  else why="The reports of open pull requests and main/ alone are over it."; fi
+  else why="The reports that always stay (open pull requests, main/ and $SLOT) are over it on their own."; fi
   echo "::warning::visual-report-pages: the site is $size MB; GitHub Pages supports 1 GB. $why"
 fi
 

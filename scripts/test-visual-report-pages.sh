@@ -24,7 +24,12 @@ case "$*" in
   *) echo "UNEXPECTED gh $*" >> "$STATE/log"; exit 1 ;;
 esac
 GH
-chmod +x "$TMP/bin/gh"
+# The site's size: the real one, or the number a test puts in $STATE/size.
+cat > "$TMP/bin/du" <<DU
+#!/usr/bin/env bash
+if [ -e "\$STATE/size" ]; then cat "\$STATE/size"; else exec $(command -v du) "\$@"; fi
+DU
+chmod +x "$TMP/bin/gh" "$TMP/bin/du"
 export PATH="$TMP/bin:$PATH"
 
 fresh() {
@@ -128,6 +133,19 @@ big_site size-unreadable
 touch "$STATE/closed-fails"
 publish SLOT=pr-3 MAX_SITE_MB=1
 check "size: pull requests unreadable, nothing is dropped" bash -c "grep -qx 0 '$STATE/rc' && [ \"\$(git --git-dir='$STATE/remote.git' ls-tree --name-only $REF | grep -cE '^(main|pr-[3459])\$')\" = 5 ]"
+
+fresh size-warning
+printf '999\t.\n' > "$STATE/size"
+publish SLOT=pr-7
+check "size warning: none below 1 GB" bash -c "grep -qx 0 '$STATE/rc' && ! grep -q '::warning::' '$STATE/stdout'"
+printf '1500\t.\n' > "$STATE/size"
+publish SLOT=pr-7
+check "size warning: what always stays is too large" grep -q '::warning::.*1500 MB.*open pull requests, main/ and pr-7' "$STATE/stdout"
+publish SLOT=pr-7 MAX_SITE_MB=2000
+check "size warning: the limit itself is too high" grep -q '::warning::.*Lower max-site-mb' "$STATE/stdout"
+touch "$STATE/closed-fails"
+publish SLOT=pr-7
+check "size warning: pull requests unreadable" grep -q '::warning::.*could not be listed' "$STATE/stdout"
 
 # Another publish wins the race: the first push is refused, and the retry applies the limit to the site it read again.
 big_site size-retry
