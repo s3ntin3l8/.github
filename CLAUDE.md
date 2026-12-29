@@ -68,7 +68,7 @@ When you change what permissions a workflow needs, update the per-workflow
 
 | Workflow | Required caller `permissions:` |
 |----------|-------------------------------|
-| `ci-python` / `ci-node` / `ci-go` / `ci-tauri` | none beyond default `contents: read` |
+| `ci-python` / `ci-node` / `ci-go` / `ci-tauri` / `ci-mobile` / `file-length` | none beyond default `contents: read` |
 | `docker-publish` | `contents: read`, `packages: write`, `id-token: write` |
 | `codeql` | `actions: read`, `contents: read`, `security-events: write` |
 | `release-please` | `contents: write`, `pull-requests: write` |
@@ -76,6 +76,8 @@ When you change what permissions a workflow needs, update the per-workflow
 | `actions-cache-prune` | `actions: write`, `pull-requests: read` |
 | `dependency-review` | `contents: read` |
 | `rerun-unacquired-jobs` | `actions: write`, `checks: read` |
+| `verify-release-assets` | `contents: read`, `issues: write` |
+| `claude-code` | `contents: read`, `pull-requests: write`, `issues: read`, `id-token: write`, `actions: read` |
 | `hermes-review` | `contents: read` (all `gh` calls use the Hermes App token) |
 | `visual-refresh` | `contents: write`, `pull-requests: write`, `actions: write` (self-approves its own bot-branch runs) |
 | `visual-check` | `contents: read`, `pull-requests: write` (the optional `health` job: `contents: read`; with `pages: true` the caller also grants `contents: write`, `pages: write`, `id-token: write` for the `publish` and `deploy` jobs) |
@@ -95,22 +97,30 @@ comment only works once the caller is on `main`.
 
 - `.github/workflows/*.yml` — reusable workflows (`workflow_call`; `hermes.yml` and
   `repo-settings-audit.yml` are this repo's own callers/jobs, not reusable): `ci-python`,
-  `ci-node`, `ci-go`, `ci-tauri`, `docker-publish`, `codeql`, `release-please`,
+  `ci-node`, `ci-go`, `ci-tauri`, `ci-mobile`, `file-length`, `docker-publish`, `codeql`, `release-please`,
   `ghcr-cleanup`, `actions-cache-prune`, `dependency-review`, `rerun-unacquired-jobs`,
-  `visual-check`, `visual-report-deploy`, `visual-refresh`.
+  `verify-release-assets`, `claude-code`, `hermes-review`, `visual-check`,
+  `visual-report-deploy`, `visual-refresh`.
 - `blueprints/python/` — files to **copy into** a new project (Makefile,
   `pre-commit.yaml`, `pyproject.toml`, README template). These are parallel copies of
   what the **[`python-backend-template`](https://github.com/s3ntin3l8/python-backend-template)**
   repo ships — **keep the two in sync** when you edit either.
 - `blueprints/node/` — files to **copy into** a new Node.js/TypeScript project
-  (Makefile, `pre-commit.yaml`).
+  (Makefile, `pre-commit.yaml`). Keep these in sync with
+  **[`node-backend-template`](https://github.com/s3ntin3l8/node-backend-template)**.
 - `blueprints/go/` — files to **copy into** a new Go project (Makefile,
-  `pre-commit.yaml`). Keep these in sync with any future Go template repo.
+  `pre-commit.yaml`). Keep these in sync with
+  **[`go-http-template`](https://github.com/s3ntin3l8/go-http-template)**.
 - `blueprints/tauri/` — files to **copy into** a new Tauri v2 project (Makefile,
   `pre-commit.yaml`). These are parallel copies of what the
   **[`tauri-app-template`](https://github.com/s3ntin3l8/tauri-app-template)** repo
   ships — **keep the two in sync** when you edit either, same convention as the
   Python blueprint/template pair.
+- `blueprints/mobile/` — files to **copy into** a new Android/iOS/Go project (Makefile,
+  `pre-commit.yaml`), the counterpart of
+  **[`mobile-app-template`](https://github.com/s3ntin3l8/mobile-app-template)**. The
+  blueprint also covers a Go module at the root and the gomobile build, which the
+  template does not ship.
 - `dependabot.yml`, `SECURITY.md`, `.github/PULL_REQUEST_TEMPLATE.md` — org defaults.
 
 ## Conventions

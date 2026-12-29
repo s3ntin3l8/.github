@@ -1,8 +1,18 @@
 # Blueprint: Standard Go Pre-commit Config
 #
-# Run the pre-push `go-test` hook only if you keep your tests fast enough
-# (< 30s). Otherwise drop the `stages:` line and let it run on commit.
+# Copy this to .pre-commit-config.yaml in your project root, create the two
+# baselines once, then install the hooks:
+#   detect-secrets scan > .secrets.baseline
+#   filelength -init      # https://github.com/s3ntin3l8/filelength
+#   pre-commit install
+#   pre-commit install --hook-type pre-push
 repos:
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: ['--baseline', '.secrets.baseline']
+
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
@@ -16,10 +26,11 @@ repos:
 
   - repo: local
     hooks:
-      - id: go-fmt
+      - id: gofmt
         name: gofmt
-        # `gofmt -l` prints files that need reformatting and exits 0; the
-        # outer command only fails when the output is non-empty.
+        # `gofmt -l` only LISTS unformatted files and exits 0 regardless --
+        # it never actually fails the hook. `test -z` on its output is what
+        # makes drift block a commit.
         entry: bash -c 'test -z "$(gofmt -l $(git ls-files "*.go"))"'
         language: system
         types: [go]
@@ -34,16 +45,17 @@ repos:
 
       - id: go-mod-tidy
         name: go mod tidy (check)
-        # `go mod tidy -diff` exits non-zero when go.mod / go.sum are
-        # out of sync with the source, but doesn't write any changes.
+        # `-diff` reports without mutating go.mod/go.sum -- plain `go mod
+        # tidy` rewrites the working tree as a side effect of *checking*.
         entry: bash -c 'go mod tidy -diff && git diff --exit-code go.mod go.sum'
         language: system
         types: [go]
         pass_filenames: false
+        stages: [pre-commit]
 
       - id: go-test
-        name: go test (race + coverage)
-        entry: go test -race -coverprofile=coverage.txt -covermode=atomic -coverpkg=./... ./...
+        name: go test
+        entry: go test -race ./...
         language: system
         types: [go]
         pass_filenames: false
@@ -51,7 +63,12 @@ repos:
 
       - id: govulncheck
         name: govulncheck
-        entry: bash -c 'GOBIN="$(git rev-parse --show-toplevel)/.bin" go install golang.org/x/vuln/cmd/govulncheck@latest && "$(git rev-parse --show-toplevel)/.bin/govulncheck" ./...'
+        # Install to a repo-local GOBIN rather than `which govulncheck ||
+        # echo skipping` -- the old form silently no-ops (exit 0) on any
+        # machine that has never had it installed, which is every fresh
+        # clone. GOTOOLCHAIN: `@latest` otherwise builds with govulncheck's
+        # own go.mod toolchain, which cannot type-check a newer module.
+        entry: bash -c 'GOTOOLCHAIN="$(go env GOVERSION)+auto" GOBIN="$(git rev-parse --show-toplevel)/.bin" go install golang.org/x/vuln/cmd/govulncheck@latest && "$(git rev-parse --show-toplevel)/.bin/govulncheck" ./...'
         language: system
         types: [go]
         pass_filenames: false
@@ -59,41 +76,16 @@ repos:
 
       - id: golangci-lint
         name: golangci-lint
-        # Do NOT use the bundled `repo: github.com/golangci/golangci-lint`
-        # form here. The version that pre-commit bundles (v2.12.2 at the
-        # time of writing) installs a `+dirty` release-prep binary that
-        # panics inside honnef.co/go-tools@v0.7.0's buildir pass when
-        # running over the full repo -- the panic is triggered by
-        # transitive analysis of the stdlib `net/poll` package, which
-        # only happens on a `--all-files` (or `make lint`) run; single-
-        # file `--files` runs pass. The panic is Go-toolchain-version-
-        # sensitive and reproduces when golangci-lint is built with Go
-        # below the version declared in `go.mod`'s `toolchain` directive.
-        #
-        # Installing via `go install` (same pattern as the `govulncheck`
-        # hook above) sidesteps the panic: the `go install`-built binary
-        # is compiled against the local Go toolchain, which inherits the
-        # `net/poll` AST shape that doesn't trigger the panic.
-        #
-        # `GOTOOLCHAIN=go1.26.5` is a minimum-version floor (bare versions
-        # behave as `<ver>+auto`), not an exact pin: a host with Go 1.27+
-        # builds the binary with 1.27+ and inherits the same stdlib
-        # `net/poll` AST shape that doesn't trigger the panic. Either way,
-        # the binary is built with a Go that's at least the version the
-        # blueprint's host `go.mod` would declare.
-        #
-        # `stages: [pre-push]` mirrors the analogous `govulncheck` hook:
-        # the first cold run downloads the toolchain (on a host with an
-        # older Go) and compiles golangci-lint from source -- minutes on
-        # the first `git commit`, where a bundled binary would be
-        # instant. Deferring to pre-push means devs pay that cost once
-        # before pushing, not on every commit.
-        #
-        # Pin MUST stay in lockstep with any consumer repo's CI
-        # `golangci/golangci-lint-action` `version:` input, so local and
-        # CI track the same upstream golangci-lint release.
-        entry: bash -c 'GOTOOLCHAIN=go1.26.5 GOBIN="$(git rev-parse --show-toplevel)/.bin" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.2 && "$(git rev-parse --show-toplevel)/.bin/golangci-lint" --timeout 5m run'
+        # Built from source with at least the module's Go version, so it can
+        # type-check this module. Pre-push only: the first build is slow.
+        entry: bash -c 'GOTOOLCHAIN="$(go env GOVERSION)+auto" GOBIN="$(git rev-parse --show-toplevel)/.bin" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0 && "$(git rev-parse --show-toplevel)/.bin/golangci-lint" run'
         language: system
         types: [go]
         pass_filenames: false
         stages: [pre-push]
+
+  # File-size ratchet: no file over 1200 code lines may grow (see .filelength-baseline.json).
+  - repo: https://github.com/s3ntin3l8/filelength
+    rev: v0.4.0
+    hooks:
+      - id: filelength

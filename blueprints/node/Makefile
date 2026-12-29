@@ -32,4 +32,4 @@ build: ## Production build
 	npm run build
 
 clean: ## Remove node_modules and caches
-	rm -rf node_modules .next coverage .vitest-cache
+	rm -rf node_modules dist .next coverage .vitest-cache

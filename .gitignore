@@ -7,3 +7,6 @@ docs/superpowers/
 
 # Claude Code local state (plans, settings.local.json)
 .claude/
+
+# Python bytecode
+__pycache__/

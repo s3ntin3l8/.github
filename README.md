@@ -42,6 +42,7 @@ Runs `lint` / `typecheck` (opt-in) / `test` npm scripts when present (the defaul
   - **`shard-build-script`** (default `''` = use `build-script`) — overrides `build-script` for the `test-shard` jobs **only**. Set it to `''` to skip the build step in every shard: a shard job runs its tests against the SOURCE tree, so a caller whose tests import `src/` directly pays for a full `npm run build` per shard for nothing. `lint-and-test` still builds once, so a broken build is still caught.
   - **`build-env`** (default `''`; extra env for the build step as `KEY=VALUE` lines, e.g. `NEXT_TELEMETRY_DISABLED=1`)
   - **`typecheck-script`** (default `''` = skip; set to `typecheck` to run type checking between lint and test)
+  - **`format-check-script`** (default `''` = skip; set to `format:check` to check formatting)
   - **`test-script`** (default `test`; set to `test:coverage` to enable coverage upload and threshold enforcement)
   - **`coverage-fail-under`** (default `0` = disabled; set e.g. `80` to require ≥80% line coverage)
   - **`test-shards`** (default `1` = disabled; set e.g. `4` to split tests across a 4-way matrix via `vitest`/`jest` `--shard` syntax). `1` is a no-op — the single `lint-and-test` job runs exactly as before, so no existing caller is affected unless it opts in. Above `1`, tests move into a `test-shard` matrix (parallel with `lint-and-test`, so lint/typecheck/build no longer wait on tests) plus a `test-merge` job that combines every shard's coverage and enforces `coverage-fail-under` **once, over the union** — never per-shard. Requires the coverage reporter list to also include istanbul's `json` reporter (vitest: add `"json"` to `coverage.reporter`; jest: add `"json"` to `coverageReporters`) alongside `json-summary`, and a test script that accepts pass-through CLI args.
@@ -156,7 +157,7 @@ Rules:
 ### [CI-Mobile](.github/workflows/ci-mobile.yml)
 Native Android and iOS companion application CI with `gomobile` support. Runs JDK 21, `setup-gradle@v6`, Android SDK/NDK, Go module & build caching, Xcode `DerivedData` caching, and simulator-only iOS testing on PRs with full multi-slice builds on `main` merges.
 - **Caller permissions:** none beyond the default `contents: read`.
-- **Inputs:** `java-version` (default `'21'`), `android-ndk-version` (default `'25.1.8937393'`), `go-mod-dir` (default `'core'`), `xcode-version`, `ios-runner` (default `'macos-15'`; `xcode-version` must exist on that image), `ios-destination`, `ios-scheme`, `ios-project`, `ios-slices` (default `'auto'`: all slices on `main`, sim-only on PRs), `upload-aar` (default `false`), `run-android` / `run-ios` (default `true`; `false` skips that job, which still satisfies a required status check). `run-android: false` makes `upload-aar` a no-op, so keep it `true` in a caller whose downstream job downloads the AAR. With both `false` nothing is verified and the run still passes.
+- **Inputs:** `java-version` (default `'21'`), `android-ndk-version` (default `'25.1.8937393'`), `android-sdk-packages` (`sdkmanager` packages without the NDK; default covers platforms 35 and 37), `go-mod-dir` (default `'core'`), `xcode-version`, `ios-runner` (default `'macos-15'`; `xcode-version` must exist on that image), `ios-destination`, `ios-scheme`, `ios-project`, `ios-slices` (default `'auto'`: all slices on `main`, sim-only on PRs), `upload-aar` (default `false`), `run-android` / `run-ios` (default `true`; `false` skips that job, which still satisfies a required status check). `run-android: false` makes `upload-aar` a no-op, so keep it `true` in a caller whose downstream job downloads the AAR. With both `false` nothing is verified and the run still passes.
 - **Expects:** `./scripts/build-mobile.sh` and native `android`/`ios` module layout.
 
 ### [CI-Tauri](.github/workflows/ci-tauri.yml)
@@ -175,7 +176,7 @@ Multi-arch builds (amd64/arm64), GHCR push, and Cosign signing.
 - **Signing:** keyless cosign v3 (pinned to `v3.1.3`); the signature is stored as an OCI referrer of the image digest. Verify with `cosign verify <image>@<digest> --certificate-identity 'https://github.com/s3ntin3l8/.github/.github/workflows/docker-publish.yml@refs/heads/main' --certificate-oidc-issuer https://token.actions.githubusercontent.com`. Images signed before the move to v3 (#153) carry a `.sig` tag instead, which v3 still verifies. There is one signature per digest; a transient fault of GitHub's OIDC token endpoint, or a Rekor log-entry conflict, is retried (4 attempts), any other signing error fails at once.
 - **Caller permissions (required):** `contents: read`, `packages: write`, `id-token: write`.
 - **Secrets:** `REGISTRY_USERNAME`/`REGISTRY_TOKEN` (optional; falls back to `GITHUB_TOKEN`) — pass via `secrets: inherit`. `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` (optional) authenticate base-image pulls from Docker Hub; without them pulls are anonymous and may hit the rate limit (429). Use a read-only ("Public Repo Read-only") access token.
-- **Inputs:** `image-name` (required), `push-edge`, `push-release`, `release-tag` (a component-prefixed release-please tag such as `app-v1.2.3` works: the prefix is stripped before the semver image tags are derived), `platforms`, `dockerfile`, `build-args`, `audit-command`, `cache-mode`.
+- **Inputs:** `image-name` (required), `push-edge`, `push-release`, `release-tag` (a component-prefixed release-please tag such as `app-v1.2.3` works: the prefix is stripped before the semver image tags are derived), `platforms`, `dockerfile`, `build-args`, `audit-command`, `cache-mode`, `release-channel` (default `stable`; `beta` publishes the prerelease tag and a moving `beta` tag instead of `latest`).
 - **Layer cache (`cache-mode`, default `min`):** what a build stores in the Actions cache (`type=gha`, one scope per image and architecture). `min` keeps only the layers of the final image; `max` also keeps every intermediate stage, so a multi-stage build reuses more but takes much more of the repository's 10 GB cache allowance; `off` neither reads nor writes the cache. With `min`, a multi-stage build may re-run its earlier stages that `max` would have restored; set `cache-mode: max` for the previous behaviour. Entries already written by `max` age out, or are removed by [Actions-Cache-Prune](#actions-cache-prune).
 - **Built commit:** the build always receives `COMMIT_SHA=<the commit it checked out>` (the tag's commit for a release build). Use that for a build stamp instead of `${{ github.sha }}`, which is the commit that triggered the *caller* and differs on a manual dispatch or a rebuild of an older tag. `COMMIT_DATE=<that commit's committer date, ISO 8601>` is passed the same way, for a build-date stamp (`github.event.head_commit.timestamp` is the trigger's, and null on a manual dispatch). Declare `ARG COMMIT_SHA` / `ARG COMMIT_DATE` where you consume them and map them to your app's own name inside the Dockerfile (e.g. `ENV APP_GIT_SHA=$COMMIT_SHA`); never pass `${{ github.sha }}` (or any SHA) as a `build-args` entry. The image's `org.opencontainers.image.revision` label is set to the same commit.
 - **Audit gate (`audit-command`, optional):** a command that must pass before the release tags exist. The merge job assembles the manifest under a throwaway `audit-<run>-<attempt>` tag, runs the command (`bash -e -o pipefail`, 10-minute limit) from the checked-out source root with the candidate `<registry>/<image>@sha256:...` appended as its last argument (also `$IMAGE_REF`), then signs **that digest** and promotes it to the release tags, failing unless every tag resolves to it. A failing command creates no release tag and no signature, but the `audit-*` candidate tag has already been pushed and stays pullable (`docker-publish` never removes candidate tags; `ghcr-cleanup` prunes them once they are older than its `audit-retention`, 7 days by default, so run that on the package). `image-audit/` is kept as the `release-image-audit-<image-slug>` artifact (90 days) when present. Empty (the default) keeps the plain flow (create tags, then sign). The command is code from the repository being built, but it runs with more than a Dockerfile build gets: the job's registry login and `id-token: write`. Only pass a command you would trust with those. Example: `audit-command: python -m scripts.audit_release_image --output image-audit`.
@@ -271,7 +272,7 @@ jobs:
       contents: read
     uses: s3ntin3l8/.github/.github/workflows/file-length.yml@main
     with:
-      version: v0.1.0
+      version: v0.4.0
 ```
 
 ### [Cleanup-GHCR](.github/workflows/ghcr-cleanup.yml)
@@ -631,14 +632,14 @@ These are templates you can copy into your local projects to standardize your de
 
 ### [Node Blueprints](blueprints/node/)
 - [Makefile](blueprints/node/Makefile) - Standard Node.js dev environment setup (install, dev, test, lint, typecheck, build, clean).
-- [pre-commit.yaml](blueprints/node/pre-commit.yaml) - Standard Node.js/TypeScript pre-commit hooks (eslint, typecheck, vitest).
+- [pre-commit.yaml](blueprints/node/pre-commit.yaml) - Standard Node.js/TypeScript pre-commit hooks (detect-secrets, eslint, typecheck, vitest, file length).
 
 ### [Go Blueprints](blueprints/go/)
-- [Makefile](blueprints/go/Makefile) - Standard Go dev environment setup (lint, test, build, fmt, vet, tidy, vulncheck, clean).
+- [Makefile](blueprints/go/Makefile) - Standard Go dev environment setup (lint, test, build, fmt, vet, tidy, vulncheck, golangci-lint, check, clean).
 - [pre-commit.yaml](blueprints/go/pre-commit.yaml) - Standard Go pre-commit hooks (gofmt, go vet, go mod tidy, go test, govulncheck, golangci-lint via local `go install`).
 
 ### [Tauri Blueprints](blueprints/tauri/)
-- [Makefile](blueprints/tauri/Makefile) - Standard Tauri v2 dev environment setup (lint, fmt, test, build, dev, vulncheck, clean).
+- [Makefile](blueprints/tauri/Makefile) - Standard Tauri v2 dev environment setup (lint, fmt, test, build, dev, vulncheck, clean, wt).
 - [pre-commit.yaml](blueprints/tauri/pre-commit.yaml) - Standard Tauri v2 pre-commit hooks (cargo fmt, cargo clippy, cargo test). See [`tauri-app-template`](https://github.com/s3ntin3l8/tauri-app-template) for a full working example these are extracted from.
 
 ### [Mobile Blueprints](blueprints/mobile/)

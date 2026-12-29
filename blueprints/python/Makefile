@@ -3,7 +3,7 @@ VENV := .venv
 PYTHON := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
 
-.PHONY: help install install-hooks test lint format clean
+.PHONY: help install install-hooks dev run test lint format clean
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -21,6 +21,12 @@ install-hooks: ## Install pre-commit hooks
 	$(VENV)/bin/pip install pre-commit
 	$(VENV)/bin/pre-commit install
 	$(VENV)/bin/pre-commit install --hook-type pre-push
+
+dev: ## Run the dev server with hot reload
+	$(VENV)/bin/uvicorn app.main:app --reload --port 8000
+
+run: ## Run the server (no reload)
+	$(VENV)/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 test: ## Run tests
 	$(VENV)/bin/pytest
