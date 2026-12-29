@@ -4,7 +4,7 @@ description: >
   "GitHub Actions" the site is kept under `refs/visual-reports/site` (not a branch, so a clone never downloads it) and the
   caller deploys that ref when the `deploy` output is `true`; with "Deploy from a branch" it is kept on the `visual-reports`
   branch, which Pages builds itself. Needs `contents: write` and `pages: write`. Reports of pull requests closed more than
-  `keep-closed-days` ago are dropped.
+  `keep-closed-days` ago are dropped, and those closed longest ago earlier when the site is larger than `max-site-mb`.
 
 inputs:
   report-path:
@@ -17,6 +17,10 @@ inputs:
     description: "How many days a closed pull request's report stays published, so its comment's links and images keep working after the merge."
     required: false
     default: '30'
+  max-site-mb:
+    description: "Largest size of the site in MB (GitHub Pages supports 1 GB). Above it the reports of the pull requests closed longest ago are dropped early; those of open ones, `main/` and the one being published always stay."
+    required: false
+    default: '900'
   state-ref:
     description: "The ref that keeps the site's state. Must be outside refs/heads/ and refs/tags/, which a clone fetches."
     required: false
@@ -49,6 +53,7 @@ runs:
         BRANCH: ${{ inputs.branch }}
         STATE_REF: ${{ inputs.state-ref }}
         KEEP_CLOSED_DAYS: ${{ inputs.keep-closed-days }}
+        MAX_SITE_MB: ${{ inputs.max-site-mb }}
         REPO: ${{ github.repository }}
         GH_TOKEN: ${{ github.token }}
       run: bash "$GITHUB_ACTION_PATH/publish.sh"

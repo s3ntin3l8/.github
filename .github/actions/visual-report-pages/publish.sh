@@ -13,11 +13,13 @@
 #
 # What stays: reports of open pull requests, and of those closed within KEEP_CLOSED_DAYS, so a merged PR's comment keeps
 # working links and images for a while. Images no page links are dropped (see `trim`): they were over 90% of the site.
+# While the site is larger than MAX_SITE_MB, the reports of the pull requests closed longest ago go early (see `fit`): in
+# a busy repository a few days of reports pass GitHub's 1 GB limit, so no number of days alone keeps the site under it.
 # Only static files are published: the report is produced by the pull request's code, so anything but HTML, PNG, JSON,
 # Markdown, CSS and text (or a symlink) is refused.
 #
-# Environment: REPORT, SLOT, REPO, GH_TOKEN, KEEP_CLOSED_DAYS (default 30), STATE_REF, BRANCH; tests: REMOTE (a local
-# repository instead of GitHub), NO_PAGES_API (with PAGES_SOURCE: `workflow` or `legacy`).
+# Environment: REPORT, SLOT, REPO, GH_TOKEN, KEEP_CLOSED_DAYS (default 30), MAX_SITE_MB (default 900), STATE_REF, BRANCH;
+# tests: REMOTE (a local repository instead of GitHub), NO_PAGES_API (with PAGES_SOURCE: `workflow` or `legacy`).
 set -euo pipefail
 
 say() { echo "visual-report-pages: $*"; }
@@ -64,7 +66,10 @@ esac
 # page until a page reaches past the window; not from search, whose index can lag behind a merge minutes ago.
 KEEP_CLOSED_DAYS=${KEEP_CLOSED_DAYS:-30}
 [[ "$KEEP_CLOSED_DAYS" =~ ^[0-9]+$ ]] || die "keep-closed-days must be a whole number of days, not '$KEEP_CLOSED_DAYS'"
+MAX_SITE_MB=${MAX_SITE_MB:-900}
+[[ "$MAX_SITE_MB" =~ ^[1-9][0-9]*$ ]] || die "max-site-mb must be a whole number of megabytes above 0, not '$MAX_SITE_MB'"
 since=$(date -u -d "-$KEEP_CLOSED_DAYS days" +%Y-%m-%dT%H:%M:%SZ)
+# One line per PR: number, closed_at.
 recently_closed() {
   local page batch oldest
   for page in $(seq 1 50); do
@@ -72,19 +77,19 @@ recently_closed() {
     batch=$(gh api "repos/$REPO/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=$page" \
       --jq '.[] | "\(.number) \(.closed_at) \(.updated_at)"') || return 1
     [ -n "$batch" ] || return 0
-    awk -v s="$since" '$2 >= s { print $1 }' <<<"$batch"
+    awk -v s="$since" '$2 >= s { print $1, $2 }' <<<"$batch"
     oldest=$(tail -n 1 <<<"$batch" | awk '{ print $3 }')
     if [[ "$oldest" < "$since" ]]; then return 0; fi
   done
   return 1 # over 5000 PRs updated inside the window: unsure, so keep everything
 }
-open=""; keep=""; KEEP_ALL=""
+open=""; closed=""; keep=""; KEEP_ALL=""
 if ! open=$(gh pr list --repo "$REPO" --state open --limit 1000 --json number --jq '.[].number' 2>/dev/null) ||
   ! closed=$(recently_closed 2>/dev/null); then
   say "could not list the pull requests; keeping every report"
   KEEP_ALL=1
 else
-  keep=$(printf '%s\n%s\n' "$open" "$closed")
+  keep=$(printf '%s\n%s\n' "$open" "$(awk '{ print $1 }' <<<"$closed")")
 fi
 listed() { grep -qx -- "$2" <<<"$1"; }
 
@@ -143,6 +148,23 @@ trim() {
   if [ -z "$all" ]; then shots "$slot"; fi
 }
 
+site_mb() { du -sm --exclude=.git . | cut -f1; }
+
+# Drops the reports of the pull requests closed longest ago until the site fits MAX_SITE_MB. The open pull requests'
+# reports, main/ and the slot being published stay, even when they alone are over the limit.
+fit() {
+  local n at mb
+  [ -z "$KEEP_ALL" ] || return 0
+  mb=$(site_mb)
+  while read -r n at; do
+    [ "$mb" -gt "$MAX_SITE_MB" ] || return 0
+    if [ -z "$n" ] || [ ! -d "pr-$n" ] || [ "pr-$n" = "$SLOT" ] || listed "$open" "$n"; then continue; fi
+    rm -rf "pr-$n"
+    say "dropped pr-$n (closed $at): the site was $mb MB, over the limit of $MAX_SITE_MB MB"
+    mb=$(site_mb)
+  done < <(LC_ALL=C sort -k2,2 <<<"$closed")
+}
+
 index() {
   {
     printf '<!doctype html><meta charset="utf-8"><title>Visual reports</title>\n<h1>Visual reports</h1>\n<ul>\n'
@@ -184,6 +206,7 @@ for attempt in 1 2 3 4 5; do
     [ -d "$d" ] || continue
     if [ "$d" = main ] || [ -n "$KEEP_ALL" ] || listed "$open" "${d#pr-}"; then trim "$d" 1; else trim "$d" ""; fi
   done
+  fit
   touch .nojekyll
   index
   git checkout -q --orphan publish
@@ -191,7 +214,7 @@ for attempt in 1 2 3 4 5; do
   git commit -q -m "visual reports: $SLOT"
   # An empty lease means the ref must not exist yet.
   if git push -q --force-with-lease="$TARGET:$lease" "$REMOTE" "HEAD:$TARGET" 2>/dev/null; then pushed=1; else pushed=0; fi
-  size=$(du -sm --exclude=.git . | cut -f1)
+  size=$(site_mb)
   cd "$work"
   if [ "$pushed" = 1 ]; then say "published $SLOT (attempt $attempt)"; break; fi
   [ "$attempt" -lt 5 ] || die "another publish kept winning the race; $SLOT is not published"
@@ -200,7 +223,12 @@ for attempt in 1 2 3 4 5; do
 done
 
 # GitHub's limit for a Pages site; past it a deployment may run into its 10-minute timeout.
-if [ "$size" -ge 1000 ]; then echo "::warning::visual-report-pages: the site is $size MB; GitHub Pages supports 1 GB. Lower keep-closed-days."; fi
+if [ "$size" -ge 1000 ]; then
+  if [ -n "$KEEP_ALL" ]; then why="The pull requests could not be listed completely, so no old report was dropped."
+  elif [ "$size" -le "$MAX_SITE_MB" ]; then why="Lower max-site-mb."
+  else why="The reports that always stay (open pull requests, main/ and $SLOT) are over it on their own."; fi
+  echo "::warning::visual-report-pages: the site is $size MB; GitHub Pages supports 1 GB. $why"
+fi
 
 url=""; deploy=false
 [ -z "$base" ] || url="${base%/}/$SLOT/"
