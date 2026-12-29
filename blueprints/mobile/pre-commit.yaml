@@ -1,5 +1,7 @@
 # Standard pre-commit configuration for Native Mobile (Android/iOS/Go) projects.
-# Usage: copy to .pre-commit-config.yaml in project root.
+# Usage: copy to .pre-commit-config.yaml in project root and create the baselines once:
+#   detect-secrets scan > .secrets.baseline
+#   filelength -init      # https://github.com/s3ntin3l8/filelength
 
 default_install_hook_types: [pre-commit, pre-push]
 
@@ -65,3 +67,9 @@ repos:
         language: system
         files: '^go\.(mod|sum)$'
         pass_filenames: false
+
+  # File-size ratchet: no file over 1200 code lines may grow (see .filelength-baseline.json).
+  - repo: https://github.com/s3ntin3l8/filelength
+    rev: v0.4.0
+    hooks:
+      - id: filelength

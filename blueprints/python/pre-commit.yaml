@@ -1,4 +1,11 @@
 # Blueprint: Standard Python Pre-commit Config
+#
+# Copy this to .pre-commit-config.yaml in your project root, create the two
+# baselines once, then install the hooks:
+#   detect-secrets scan > .secrets.baseline
+#   filelength -init      # https://github.com/s3ntin3l8/filelength
+#   pre-commit install
+#   pre-commit install --hook-type pre-push
 repos:
   - repo: https://github.com/Yelp/detect-secrets
     rev: v1.5.0
@@ -16,9 +23,9 @@ repos:
       - id: check-merge-conflict
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.11
+    rev: v0.17.8
     hooks:
-      - id: ruff
+      - id: ruff-check
         args: [ --fix ]
       - id: ruff-format
 
@@ -32,8 +39,8 @@ repos:
         pass_filenames: false
 
       - id: pytest-unit
-        name: pytest (unit tests)
-        entry: .venv/bin/pytest tests/unit/ -q
+        name: pytest (fast suite)
+        entry: .venv/bin/pytest tests/ -q
         language: system
         types: [python]
         pass_filenames: false
@@ -46,3 +53,9 @@ repos:
         types: [python]
         pass_filenames: false
         stages: [pre-push]
+
+  # File-size ratchet: no file over 1200 code lines may grow (see .filelength-baseline.json).
+  - repo: https://github.com/s3ntin3l8/filelength
+    rev: v0.4.0
+    hooks:
+      - id: filelength

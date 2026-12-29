@@ -1,6 +1,9 @@
 # Blueprint: Standard Tauri v2 (Rust + frontend) Pre-commit Config
 #
-# Copy this to .pre-commit-config.yaml in your project root and install hooks:
+# Copy this to .pre-commit-config.yaml in your project root, create the two
+# baselines once, then install the hooks:
+#   detect-secrets scan > .secrets.baseline
+#   filelength -init      # https://github.com/s3ntin3l8/filelength
 #   pre-commit install
 #   pre-commit install --hook-type pre-push
 repos:
@@ -14,6 +17,13 @@ repos:
       - id: check-merge-conflict
       - id: mixed-line-ending
         args: [--fix=lf]
+      - id: no-commit-to-branch
+
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: ["--baseline", ".secrets.baseline"]
 
   - repo: local
     hooks:
@@ -33,9 +43,7 @@ repos:
 
       - id: cargo-lock-check
         name: Cargo.lock freshness (check)
-        # --locked asserts Cargo.lock doesn't need to change to resolve
-        # against Cargo.toml -- fails if it's out of sync, same role
-        # blueprints/go/pre-commit.yaml's go-mod-tidy hook plays for go.sum.
+        # CI builds with --locked, so an out-of-sync Cargo.lock fails there.
         entry: bash -c 'cd src-tauri && cargo metadata --locked --format-version 1 > /dev/null'
         language: system
         types: [rust]
@@ -51,11 +59,16 @@ repos:
 
       - id: cargo-audit
         name: cargo audit
-        # Same local, repo-scoped install pattern blueprints/go/pre-commit.yaml
-        # uses for govulncheck (`cargo install --root DIR PKG` always nests
-        # an extra bin/ under DIR, hence the doubled path below).
+        # Installed into the repo's .bin/. `cargo install --root DIR` adds its
+        # own bin/ under DIR, hence the doubled path.
         entry: bash -c 'cargo install --root "$(git rev-parse --show-toplevel)/.bin" cargo-audit --quiet && "$(git rev-parse --show-toplevel)/.bin/bin/cargo-audit" audit --file src-tauri/Cargo.lock'
         language: system
         types: [rust]
         pass_filenames: false
         stages: [pre-push]
+
+  # File-size ratchet: no file over 1200 code lines may grow (see .filelength-baseline.json).
+  - repo: https://github.com/s3ntin3l8/filelength
+    rev: v0.4.0
+    hooks:
+      - id: filelength
