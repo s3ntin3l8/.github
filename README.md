@@ -626,7 +626,7 @@ These are templates you can copy into your local projects to standardize your de
 
 ### [Python Blueprints](blueprints/python/)
 - [Makefile](blueprints/python/Makefile) - Standard Python dev environment setup.
-- [pre-commit.yaml](blueprints/python/pre-commit.yaml) - Standard Python linting and testing hooks.
+- [pre-commit.yaml](blueprints/python/pre-commit.yaml) - Standard Python linting, testing, detect-secrets and file-length hooks.
 - [pyproject.toml](blueprints/python/pyproject.toml) - Pre-tuned Ruff and Mypy configuration.
 - [README.md.template](blueprints/python/README.md.template) - High-signal project README template.
 
@@ -636,15 +636,15 @@ These are templates you can copy into your local projects to standardize your de
 
 ### [Go Blueprints](blueprints/go/)
 - [Makefile](blueprints/go/Makefile) - Standard Go dev environment setup (lint, test, build, fmt, vet, tidy, vulncheck, golangci-lint, check, clean).
-- [pre-commit.yaml](blueprints/go/pre-commit.yaml) - Standard Go pre-commit hooks (gofmt, go vet, go mod tidy, go test, govulncheck, golangci-lint via local `go install`).
+- [pre-commit.yaml](blueprints/go/pre-commit.yaml) - Standard Go pre-commit hooks (gofmt, go vet, go mod tidy, go test, govulncheck, golangci-lint via local `go install`, detect-secrets, file length).
 
 ### [Tauri Blueprints](blueprints/tauri/)
 - [Makefile](blueprints/tauri/Makefile) - Standard Tauri v2 dev environment setup (lint, fmt, test, build, dev, vulncheck, clean, wt).
-- [pre-commit.yaml](blueprints/tauri/pre-commit.yaml) - Standard Tauri v2 pre-commit hooks (cargo fmt, cargo clippy, cargo test). See [`tauri-app-template`](https://github.com/s3ntin3l8/tauri-app-template) for a full working example these are extracted from.
+- [pre-commit.yaml](blueprints/tauri/pre-commit.yaml) - Standard Tauri v2 pre-commit hooks (cargo fmt, clippy, lockfile check, test, audit, detect-secrets, file length). See [`tauri-app-template`](https://github.com/s3ntin3l8/tauri-app-template) for a full working example these are extracted from.
 
 ### [Mobile Blueprints](blueprints/mobile/)
 - [Makefile](blueprints/mobile/Makefile) - Standard Mobile (Android/iOS/Go) dev environment setup (lint, test, android, android-test, ios-test, mobile-build, clean).
-- [pre-commit.yaml](blueprints/mobile/pre-commit.yaml) - Standard Mobile pre-commit hooks (gofmt, go vet, go mod tidy, detect-secrets). Generate initial baseline via `detect-secrets scan > .secrets.baseline`.
+- [pre-commit.yaml](blueprints/mobile/pre-commit.yaml) - Standard Mobile pre-commit hooks (gofmt, go vet, go mod tidy, detect-secrets, file length). Generate initial baseline via `detect-secrets scan > .secrets.baseline`.
 
 ## 🛡️ Templates
 - [dependabot.yml](dependabot.yml) - Recommended configuration for weekly dependency updates.

@@ -39,6 +39,7 @@ clean: ## Remove build artifacts
 	rm -rf dist node_modules
 	cd src-tauri && cargo clean
 
+# Add `.wt/` to .gitignore.
 wt: ## Create a developer worktree off origin/main: make wt name=<slug>
 	@if ! echo "$(name)" | grep -qE '^[a-zA-Z0-9._-]+$$'; then echo "usage: make wt name=<slug>"; exit 1; fi
 	@if [ "$(name)" = "main" ] || [ "$(name)" = "master" ]; then echo "refusing: $(name) is a protected branch name"; exit 1; fi
