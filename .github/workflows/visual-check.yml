@@ -114,8 +114,9 @@ on:
         description: >-
           drift-check only: what a push does when the render of the commit it is compared with (the last rendered one,
           else its parent) is not cached. A commit that changes what the
-          render is keyed on (scenes.json, hooks, Dockerfile, baseHarness, cacheKeyFiles) always renders both sides,
-          since it can never hit. Otherwise, by default, it renders its own
+          render is keyed on (scenes.json, hooks, Dockerfile, baseHarness, cacheKeyFiles) always judges drift,
+          rendering both sides on a miss. Only a change to cacheKeyFiles alone can reuse that commit's filed render
+          (with a visual-kit that renders a base with its own dependencies). Otherwise, by default, it renders its own
           commit alone (once, so later runs find that render sooner) and reports drift as not checked. Set true to
           render that commit too and judge drift, at about twice the time.
         required: false
@@ -324,8 +325,10 @@ jobs:
           # visual/covers.json only picks a narrowed check's scenes, so it is left out even under a listed directory.
           paths+=(':(exclude)visual/covers.json')
           harness=$(git ls-files -s -- "${paths[@]}" | sha256sum | cut -c1-16)
-          # drift-check: a change to any of those misses the earlier commit's render however long ago that one ran,
-          # so it renders both sides (below) instead of going unchecked. A diff that fails counts as a change.
+          # drift-check: after a change to any of those the run restores the base in full (below) and renders whatever
+          # misses, so drift is judged instead of going unchecked. A change to harness paths misses the earlier commit's
+          # render however long ago that one ran; one to cacheKeyFiles alone finds it under the own key (below) if it was
+          # filed, with a visual-kit that looks there. A diff that fails counts as a change.
           if [ "$DRIFT" = 1 ]; then
             if git diff --quiet "$merge_base" HEAD -- "${paths[@]}"; then changed=false; else changed=true; fi
             echo "harness-changed=$changed" >> "$GITHUB_OUTPUT"
@@ -507,12 +510,13 @@ jobs:
           exit "$rc"
 
       - name: Pick the key to save the base render under
-        # Only after a full restore of the base (never for a narrowed check, nor a drift run that restored the parent
-        # only) and a job that succeeded so far. visual-kit's `base-deps` says `own` when the base was rendered with its
-        # own dependencies; anything else, an older visual-kit's missing file included, goes under `tree-key`, so that
-        # a base rendered with the pull request's dependencies is never filed as the base's own.
+        # Only after a full restore of the base (never for a narrowed check, whether `narrow-prs` or the `routes` input
+        # narrowed it, nor a drift run that restored the parent only) and a job that succeeded so far. visual-kit's
+        # `base-deps` says `own` when the base was rendered with its own dependencies; anything else, an older
+        # visual-kit's missing file included, goes under `tree-key`, so that a base rendered with the pull request's
+        # dependencies is never filed as the base's own.
         id: base-save
-        if: ${{ inputs.base-cache && steps.base.outcome == 'success' }}
+        if: ${{ inputs.base-cache && inputs.routes == '' && steps.base.outcome == 'success' }}
         env:
           OWN_KEY: ${{ steps.base-key.outputs.key }}
           OWN_HIT: ${{ steps.base.outputs.cache-hit }}
@@ -525,9 +529,10 @@ jobs:
           else
             key=$TREE_KEY hit=$TREE_HIT
           fi
-          # A merge base that does not start left no base. The folder can still hold what the other key restored, and
-          # saved it would be an exact hit without a usable base for every later run.
-          if [ "$hit" != true ] && ! jq -e '.base.available == false' "$REPORT_PATH/summary.json" >/dev/null 2>&1; then
+          # A merge base that does not start, or renders no shot (every shot is then `new`), left no base. The folder can
+          # still hold what the other key restored, and saved it would be an exact hit without a usable base for every
+          # later run.
+          if [ "$hit" != true ] && ! jq -e '.base.available == false or (.total != null and .new == .total)' "$REPORT_PATH/summary.json" >/dev/null 2>&1; then
             echo "key=$key" >> "$GITHUB_OUTPUT"
           fi
 

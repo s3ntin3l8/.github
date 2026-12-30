@@ -52,9 +52,10 @@ for cache, own, other in itertools.product((False, True), ("a", "b"), ("a",)):
     got = runs(tree["if"], {"inputs.base-cache": cache, "steps.base-key.outputs.key": own, "steps.base-key.outputs.tree-key": other})
     if got != (cache and own != other):
         sys.exit(f"FAIL: the working-tree restore for base-cache={cache} keys {own}/{other}: {got}")
-for cache, outcome in itertools.product((False, True), ("success", "skipped")):
-    if runs(pick["if"], {"inputs.base-cache": cache, "steps.base.outcome": outcome}) != (cache and outcome == "success"):
-        sys.exit(f"FAIL: the save key is picked only after the full restore ({cache}, {outcome})")
+for cache, outcome, routes in itertools.product((False, True), ("success", "skipped"), ("", "smoke")):
+    got = runs(pick["if"], {"inputs.base-cache": cache, "steps.base.outcome": outcome, "inputs.routes": routes})
+    if got != (cache and outcome == "success" and not routes):
+        sys.exit(f"FAIL: the save key is picked only after the full restore of an unnarrowed check ({cache}, {outcome}, {routes!r})")
 for k in ("", "k"):
     if runs(base_save["if"], {"steps.base-save.outputs.key": k}) != bool(k):
         sys.exit("FAIL: nothing is saved without a key")
@@ -491,6 +492,14 @@ mkdir -p "$TMP/pick-nobase/visual/.out/check/report"
 echo '{"base":{"available":false}}' > "$TMP/pick-nobase/visual/.out/check/report/summary.json"
 pick nobase -
 check "save: nothing for a merge base that does not start" saved
+# summary <name> <json>: a report in place before the pick step.
+summary() { mkdir -p "$TMP/pick-$1/visual/.out/check/report"; echo "$2" > "$TMP/pick-$1/visual/.out/check/report/summary.json"; }
+summary noshots '{"base":{"available":true},"total":2,"new":2}'
+pick noshots -
+check "save: nothing for a base that rendered no shot" saved
+summary somenew '{"base":{"available":true},"total":2,"new":1}'
+pick somenew -
+check "save: a base with some shots" saved tree-k
 # A leftover `base-deps` of an earlier run does not count.
 mkdir -p "$TMP/repo/visual/.out/check"
 export STATE="$TMP/leftover-deps"; mkdir -p "$STATE"; : > "$STATE/out"; : > "$STATE/summary"
