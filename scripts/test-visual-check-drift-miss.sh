@@ -166,6 +166,20 @@ if jobs["visual-check"]["needs"] != "newest" or newest["outputs"]["superseded"] 
 open(sys.argv[2] + "/newest.sh", "w").write(newest["steps"][0]["run"])
 verdict = next(s for s in jobs["drift"]["steps"] if s.get("name") == "Drift verdict")
 open(sys.argv[2] + "/verdict.sh", "w").write(verdict["run"])
+outputs = jobs["visual-check"]["outputs"]
+for name, got, want in (("NO_BASE", outputs["drift-base-unavailable"], "${{ steps.drift.outputs.base-unavailable }}"),
+                        ("FILED", outputs["drift-head-filed"], "${{ steps.check.outputs.head-cached }}"),
+                        ("NO_BASE env", verdict["env"]["NO_BASE"], "${{ needs.visual-check.outputs.drift-base-unavailable }}"),
+                        ("FILED env", verdict["env"]["FILED"], "${{ needs.visual-check.outputs.drift-head-filed }}")):
+    if got != want:
+        sys.exit(f"FAIL: {name} is {got!r}, want {want!r}")
+action = yaml.safe_load((pathlib.Path(sys.argv[1]).parents[1] / "actions/visual-check-comment/action.yml").read_text())
+if action["outputs"]["base-unavailable"]["value"] != "${{ steps.comment.outputs.base-unavailable }}":
+    sys.exit("FAIL: the action must pass base-unavailable on")
+health = jobs["health"]["steps"]
+if health[0].get("continue-on-error") is not True:
+    sys.exit("FAIL: a missing report must reach the health script's own error")
+open(sys.argv[2] + "/health.sh", "w").write(health[1]["run"])
 PY
 
 # The fake make logs its arguments, writes a report and, unless NO_FILE is set, visual-kit's `cached-head` marker.
@@ -233,7 +247,7 @@ check "no drift: compares with the base branch" made "BASE=origin/main CACHE_HEA
 verdict() {
   export STATE="$TMP/verdict-$1"; shift
   mkdir -p "$STATE"
-  env UNCHECKED= JUDGED= DRIFT= SCENES= GITHUB_STEP_SUMMARY="$STATE/summary" "$@" bash -eo pipefail "$TMP/verdict.sh" > "$STATE/stdout" 2>&1
+  env UNCHECKED= NO_BASE= FILED= JUDGED= DRIFT= SCENES= GITHUB_STEP_SUMMARY="$STATE/summary" "$@" bash -eo pipefail "$TMP/verdict.sh" > "$STATE/stdout" 2>&1
   echo $? > "$STATE/rc"
 }
 verdict unchecked UNCHECKED=true
@@ -245,6 +259,36 @@ verdict clean JUDGED=true DRIFT=false
 check "verdict: no drift passes" grep -qx 0 "$STATE/rc"
 verdict drifted JUDGED=true DRIFT=true SCENES=a
 check "verdict: drift fails" grep -qx 1 "$STATE/rc"
+
+verdict nobase-filed NO_BASE=true FILED=true
+check "verdict: a compared commit that does not start passes" grep -qx 0 "$STATE/rc"
+check "verdict: with its warning" grep -q "::warning::Drift not checked: the compared commit does not start" "$STATE/stdout"
+verdict nobase-unfiled NO_BASE=true
+check "verdict: does not start and nothing filed fails" grep -qx 1 "$STATE/rc"
+check "verdict: with an error" grep -q "::error::" "$STATE/stdout"
+
+# health <name> <summary.json or -> [VAR=value…]: the health job's script on that report.
+health() {
+  export STATE="$TMP/health-$1"
+  mkdir -p "$STATE/report"
+  if [ "$2" != - ]; then echo "$2" > "$STATE/report/summary.json"; fi
+  shift 2
+  (cd "$STATE" && env HEAD_ONLY= GITHUB_STEP_SUMMARY="$STATE/summary" "$@" bash --noprofile --norc -eo pipefail "$TMP/health.sh" > "$STATE/stdout" 2>&1)
+  echo $? > "$STATE/rc"
+}
+said() { grep -qF -- "$1" "$STATE/stdout"; }
+health nobase '{"base":{"available":false},"health":{"ok":true}}'
+check "health, no base: passes" grep -qx 0 "$STATE/rc"
+check "health, no base: says not compared" said "Not compared: the merge base does not start, so no finding can count as new"
+check "health, no base: never claims no new errors" bash -c "! grep -q 'No new console errors' '$STATE/stdout'"
+for base in '' '"base":{"available":true},'; do
+  health compared "{$base\"health\":{\"ok\":true}}"
+  check "health, compared ($base): passes as before" grep -qx 0 "$STATE/rc"
+  check "health, compared ($base): the same line" said "No new console errors or serious/critical axe nodes."
+done
+health noreport -
+check "health, no report: fails" grep -qx 1 "$STATE/rc"
+check "health, no report: points to the visual-check job" said "(see the visual-check job)"
 
 # The cache-key step: is this commit's harness the parent's?
 K="$TMP/keys"

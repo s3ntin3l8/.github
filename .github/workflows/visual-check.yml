@@ -216,6 +216,8 @@ jobs:
       drift-scenes: ${{ steps.drift.outputs.scenes }}
       drift-unchecked: ${{ steps.check.outputs.drift-unchecked }}
       drift-head-only: ${{ steps.check.outputs.head-only }}
+      drift-base-unavailable: ${{ steps.drift.outputs.base-unavailable }}
+      drift-head-filed: ${{ steps.check.outputs.head-cached }}
     env:
       # A push to the default branch is checked against an earlier commit (drift-check), so it renders its own commit.
       DRIFT: ${{ github.event_name == 'push' && inputs.drift-check && inputs.base-cache && '1' || '0' }}
@@ -620,12 +622,25 @@ jobs:
           DRIFT: ${{ needs.visual-check.outputs.drift }}
           SCENES: ${{ needs.visual-check.outputs.drift-scenes }}
           UNCHECKED: ${{ needs.visual-check.outputs.drift-unchecked }}
+          NO_BASE: ${{ needs.visual-check.outputs.drift-base-unavailable }}
+          FILED: ${{ needs.visual-check.outputs.drift-head-filed }}
         run: |
           # An expected cache miss, not a broken run: a warning, never "no drift".
           if [ "$UNCHECKED" = true ]; then
             echo "::warning::Drift not checked: the parent's render was not cached."
             echo "Drift not checked: the parent's render was not cached." >> "$GITHUB_STEP_SUMMARY"
             exit 0
+          fi
+          # The same for a compared commit that does not start (the report's `base.available: false`), as long as this
+          # commit's render was filed: without it the next push would have nothing to compare with.
+          if [ "$NO_BASE" = true ]; then
+            if [ "$FILED" = true ]; then
+              echo "::warning::Drift not checked: the compared commit does not start."
+              echo "Drift not checked: the compared commit does not start." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::error::The compared commit does not start and this commit's render was not filed: drift stays unchecked until a render is filed (see the visual-check job's log)."
+            exit 1
           fi
           # Otherwise green only for a verdict: a commit nobody could judge (no report, a broken demo) went in unexamined.
           if [ "$JUDGED" != true ]; then
@@ -654,9 +669,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      # A run that uploaded nothing fails here, before the script below; its "No report" error only fires when
-      # the artifact exists without a summary.json. Both are fail-closed.
+      # A run that uploaded nothing (the PR's app does not start) must end in the script's "No report" error below,
+      # which points to the visual-check job, not in the download's own. Still fail-closed.
       - name: Download the report
+        continue-on-error: true
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: visual-check-report
@@ -680,7 +696,11 @@ jobs:
             echo "## Visual health"
             if [ "$HEAD_ONLY" = true ]; then echo "Not compared: the parent's render was not cached, so no finding can count as new."; fi
             if jq -e '.health.ok' "$summary" >/dev/null; then
-              echo "No new console errors or serious/critical axe nodes."
+              if jq -e '.base.available == false' "$summary" >/dev/null; then
+                echo "Not compared: the merge base does not start, so no finding can count as new."
+              else
+                echo "No new console errors or serious/critical axe nodes."
+              fi
             else
               jq -r '.health | "\(.entries | length) shot(s) with new findings (\(.console) console, \(.axe) axe):", (.entries[] | "- `\(.file)`", (.findings[] | "    - \(.)"))' "$summary"
             fi

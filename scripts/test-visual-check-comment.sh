@@ -529,6 +529,50 @@ rm "$STATE/commit_pr-$RB" "$STATE/commit_pr-$RC"
 range_drift
 check "drift range: commits from no PR" said "The commits after \`${RA:0:7}\` up to \`${RC:0:7}\`"
 
+# ── a report without a comparison (the merge base does not start) ─────────────
+NOBASE='{"base":{"available":false,"reason":"@octocat [x](https://evil.example)","log":"<script>"},"health":{"ok":true},"entries":[
+  {"file":"cards.desktop.dark.png","scene":"cards","result":"new"},{"file":"jobs.desktop.dark.png","scene":"jobs","result":"new"}]}'
+fresh nobase-report
+summary_json "$NOBASE"
+echo '<!-- visual-expect: cards, settings -->' > "$STATE/pr_body"
+run MODE=report BASE_SHA=0123456789abcdef0123456789abcdef01234567
+check "no base: says there was no comparison" has "**No comparison:** the merge base does not start"
+check "no base: at the top, under the marker" bash -c "sed -n 2p '$STATE'/comments/*.github-actions* | grep -q 'No comparison'"
+check "no base: shows the report" has "4 shots compared."
+check "no base: nothing against the expectations" hasnt "visual expectations"
+check "no base: nothing is called unexpected" hasnt "not expected"
+check "no base: no fork point it was not compared against" hasnt "fork point \`"
+check "no base: records no scene" has "<!-- visual-kit:changed: none -->"
+check "no base: nothing of the base's reason or log" bash -c "! grep -q -E 'octocat|evil|<script>' '$STATE'/comments/*"
+
+# `base.available: true` reads as a report without the field.
+fresh base-absent
+summary_json "$ENTRIES"
+echo '<!-- visual-expect: cards -->' > "$STATE/pr_body"
+run MODE=report BASE_SHA=0123456789abcdef0123456789abcdef01234567
+absent=$(bot)
+fresh base-available
+summary_json "$(jq -c '. + {base: {available: true}}' <<<"$ENTRIES")"
+echo '<!-- visual-expect: cards -->' > "$STATE/pr_body"
+run MODE=report BASE_SHA=0123456789abcdef0123456789abcdef01234567
+check "base available: the same comment as without the field" test "$(bot)" = "$absent"
+check "base available: compared and recorded" has "<!-- visual-kit:changed: cards, jobs, menu -->"
+
+fresh nobase-drift
+summary_json "$NOBASE"
+merged_pr "none"
+drift
+check "drift, no base: says so" out "base-unavailable=true"
+check "drift, no base: no verdict" bash -c "! grep -q -E '^(judged|drift)=' '$STATE/out'"
+check "drift, no base: the summary says why" said "Drift not checked: the compared commit does not start"
+check "drift, no base: nothing is posted" bash -c "! grep -q create '$STATE/log'"
+
+fresh base-available-drift
+summary_json '{"base":{"available":true},"entries":[{"file":"a.desktop.dark.png","scene":"a","result":"same"}]}'
+drift
+check "drift, base available: judged as before" out "drift=false"
+check "drift, base available: no extra output" bash -c "! grep -q base-unavailable '$STATE/out'"
+
 # ── gallery ────────────────────────────────────────────────────────────────
 GURL=https://o.github.io/r/pr-7/
 sticky_report() { printf '<!-- visual-kit:check -->\n## Visual check\n\nTable.\n\n[Full report (before / after / diff)](https://x/runs/9) is the `visual-check-report` artifact of this run.\n<!-- visual-kit:changed: cards -->\n' > "$STATE/comments/320.github-actions[bot]"; }
