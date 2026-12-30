@@ -69,6 +69,14 @@ wiring = {"check ROUTES": (check["env"]["ROUTES"], "${{ steps.narrow.outputs.rou
 for what, (got, want) in wiring.items():
     if got != want:
         sys.exit(f"FAIL: {what} is {got!r}, want {want!r}")
+if inputs["repeat"]["default"] != 1 or jobs["visual-check"]["env"]["REPEAT_INPUT"] != "${{ inputs.repeat }}":
+    sys.exit("FAIL: repeat defaults to 1 and reaches the check step")
+upload = {s["with"]["name"]: s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")}
+if upload["visual-check-report"]["with"]["path"] != "${{ inputs.report-path }}":
+    sys.exit("FAIL: the report artifact must keep report-path as its only path")
+det = upload["visual-check-determinism"]
+if det["if"] != "${{ !cancelled() && steps.check.outputs.nondeterministic == 'true' }}" or det["with"]["path"] != "${{ steps.check.outputs.determinism-path }}" or det["with"]["retention-days"] != "${{ inputs.retention-days }}":
+    sys.exit("FAIL: the determinism artifact is uploaded only when a capture differed")
 if not narrow["continue-on-error"] or narrow["with"]["mode"] != "routes":
     sys.exit("FAIL: a failed routes step must not fail the check")
 # The harness paths of the routes step are the cache key's.
@@ -167,6 +175,11 @@ cat > "$TMP/bin/make" <<'MAKE'
 echo "$* CACHE_HEAD=${CACHE_HEAD:-}" >> "$STATE/make"
 mkdir -p visual/.out/check/report
 echo '## Visual check' > visual/.out/check/report/summary.md
+[ -z "${HEALTH_OK:-}" ] || echo "{\"health\":{\"ok\":$HEALTH_OK}}" > visual/.out/check/report/summary.json
+if [ -n "${DETERMINISM:-}" ]; then
+  mkdir -p visual/.out/check/determinism-2
+  echo "$DETERMINISM" > visual/.out/check/determinism-2/summary.json
+fi
 [ -n "${NO_FILE:-}" ] || git rev-parse HEAD > visual/.out/check/cached-head
 exit "${MAKE_RC:-0}"
 MAKE
@@ -181,7 +194,7 @@ run() {
   mkdir -p "$STATE"; : > "$STATE/out"; : > "$STATE/summary"
   rm -rf "$TMP/repo/visual"
   (cd "$TMP/repo" && env PATH="$TMP/bin:$PATH" DRIFT=1 PARENT_MISSED=0 PARENT=parentsha BASE_REF=main TARGET=visual-check \
-    ROUTES= HEALTH_GATE=0 REPORT_PATH=visual/.out/check/report RUNNER_TEMP="$STATE" GITHUB_OUTPUT="$STATE/out" \
+    ROUTES= HEALTH_GATE=0 REPEAT_INPUT=1 REPORT_PATH=visual/.out/check/report RUNNER_TEMP="$STATE" GITHUB_OUTPUT="$STATE/out" \
     GITHUB_STEP_SUMMARY="$STATE/summary" "$@" bash --noprofile --norc -eo pipefail "$TMP/check.sh" > "$STATE/stdout" 2>&1)
   echo $? > "$STATE/rc"
 }
@@ -365,7 +378,7 @@ narrow() {
   local rc=$? routes
   routes=$(sed -n 's/^routes=//p' "$STATE/out")
   [ "$rc" = 0 ] && (cd "$N" && env PATH="$TMP/bin:$PATH" DRIFT=0 PARENT_MISSED=0 PARENT= BASE_REF=main TARGET=visual-check \
-    ROUTES="$routes" HEALTH_GATE=0 REPORT_PATH=visual/.out/check/report RUNNER_TEMP="$STATE" GITHUB_OUTPUT="$STATE/check-out" \
+    ROUTES="$routes" HEALTH_GATE=0 REPEAT_INPUT=1 REPORT_PATH=visual/.out/check/report RUNNER_TEMP="$STATE" GITHUB_OUTPUT="$STATE/check-out" \
     GITHUB_STEP_SUMMARY="$STATE/check-summary" bash --noprofile --norc -eo pipefail "$TMP/check.sh" >> "$STATE/stdout" 2>&1)
   echo $? > "$STATE/rc"
 }
@@ -490,10 +503,65 @@ check "serial: an earlier scene that ROUTES cannot name" everything 'the earlier
 # narrow-prs off, or an explicit `routes`: the step is skipped (conditions above), so its output is empty.
 setup off
 : > "$STATE/out"
-(cd "$N" && env PATH="$TMP/bin:$PATH" DRIFT=0 PARENT= BASE_REF=main TARGET=visual-check ROUTES=settings HEALTH_GATE=0 \
+(cd "$N" && env PATH="$TMP/bin:$PATH" DRIFT=0 PARENT= BASE_REF=main TARGET=visual-check ROUTES=settings HEALTH_GATE=0 REPEAT_INPUT=1 \
   REPORT_PATH=visual/.out/check/report RUNNER_TEMP="$STATE" GITHUB_OUTPUT="$STATE/out" GITHUB_STEP_SUMMARY="$STATE/summary" \
   bash --noprofile --norc -eo pipefail "$TMP/check.sh" > "$STATE/stdout" 2>&1)
 check "narrow off: an explicit routes input reaches make as before" made "BASE=origin/main ROUTES=settings CACHE_HEAD="
+
+# ── repeat: the determinism self-check ───────────────────────────────────────
+rep() { run "$1" DRIFT=0 PARENT= REPEAT_INPUT="${2}" "${@:3}"; }
+rc_is() { grep -qx "$1" "$STATE/rc"; }
+CHANGED='{"entries":[{"file":"a.desktop.light.png","result":"changed"},{"file":"b.desktop.light.png","result":"same"}]}'
+SAME='{"entries":[{"file":"a.desktop.light.png","result":"same"}]}'
+
+rep repeat-one 1
+check "repeat 1: make's arguments are unchanged" made "BASE=origin/main CACHE_HEAD="
+rep repeat-two 2
+check "repeat 2: REPEAT reaches make" made "BASE=origin/main REPEAT=2 CACHE_HEAD="
+rep repeat-all 2 ROUTES=settings HEALTH_GATE=1
+check "repeat 2: next to ROUTES and HEALTH_GATE" made "BASE=origin/main ROUTES=settings HEALTH_GATE=1 REPEAT=2 CACHE_HEAD="
+
+rep unstable 2 MAKE_RC=2 DETERMINISM="$CHANGED"
+check "unstable: fails" rc_is 2
+check "unstable: the summary names the file" grep -qF -- '- `a.desktop.light.png`: changed' "$STATE/summary"
+check "unstable: and not the identical one" bash -c "! grep -q 'b.desktop' '$STATE/summary'"
+check "unstable: heading" grep -qx "## Not deterministic" "$STATE/summary"
+check "unstable: annotation" grep -q "^::error::Not deterministic" "$STATE/stdout"
+check "unstable: asks for the upload" out "nondeterministic=true"
+check "unstable: of the determinism folders" out 'determinism-path=visual/.out/check/determinism-\*'
+rep unstable-rc0 2 DETERMINISM="$CHANGED"
+check "unstable: fails even when make exits 0" rc_is 1
+rep unstable-health 2 MAKE_RC=2 HEALTH_GATE=1 HEALTH_OK=false DETERMINISM="$CHANGED"
+check "unstable + health verdict: still fails" rc_is 2
+rep stable-health 2 MAKE_RC=2 HEALTH_GATE=1 HEALTH_OK=false DETERMINISM="$SAME"
+check "stable + health verdict: the health job's" rc_is 0
+check "stable: no upload" noout nondeterministic
+check "stable: no section" bash -c "! grep -q 'Not deterministic' '$STATE/summary'"
+
+many=$(jq -cn '{entries: [range(23) | {file: "s\(. + 100).png", result: "changed"}]}')
+rep many 2 MAKE_RC=2 DETERMINISM="$many"
+check "many: 20 files" test "$(grep -c '^- `' "$STATE/summary")" = 20
+check "many: and the number left out" grep -qx -- "- and 3 more" "$STATE/summary"
+rep hostile 2 MAKE_RC=2 DETERMINISM='{"entries":[{"file":"`<img>\n::error::x [a](b)","result":"changed"}]}'
+check "hostile: the name is inert" grep -qFx -- '- `??img????error??x??a??b?`: changed' "$STATE/summary"
+check "hostile: no command in the log" bash -c "! grep -q '^::error::x' '$STATE/stdout'"
+
+for bad in 0 1.5 100; do
+  rep "bad-$bad" "$bad"
+  check "repeat $bad: fails" rc_is 1
+  check "repeat $bad: before make" test ! -e "$STATE/make"
+  check "repeat $bad: names the input" grep -qF '::error::The `repeat` input' "$STATE/stdout"
+done
+
+# A leftover from an earlier run does not count.
+export STATE="$TMP/leftover"; mkdir -p "$STATE" "$TMP/repo/visual/.out/check/determinism-3"
+echo "$CHANGED" > "$TMP/repo/visual/.out/check/determinism-3/summary.json"
+: > "$STATE/out"; : > "$STATE/summary"
+(cd "$TMP/repo" && env PATH="$TMP/bin:$PATH" DRIFT=0 PARENT= BASE_REF=main TARGET=visual-check ROUTES= HEALTH_GATE=0 REPEAT_INPUT=2 \
+  REPORT_PATH=visual/.out/check/report RUNNER_TEMP="$STATE" GITHUB_OUTPUT="$STATE/out" GITHUB_STEP_SUMMARY="$STATE/summary" \
+  bash --noprofile --norc -eo pipefail "$TMP/check.sh" > "$STATE/stdout" 2>&1)
+echo $? > "$STATE/rc"
+check "leftover: deleted before the run" bash -c "grep -qx 0 '$STATE/rc' && test ! -e '$TMP/repo/visual/.out/check/determinism-3'"
 
 # The `newest` job: only a readable, different tip skips the check.
 newest() { # newest <gh stdout> <gh exit code>
