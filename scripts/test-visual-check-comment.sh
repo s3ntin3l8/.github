@@ -761,7 +761,7 @@ covers literal '{"settings":["-dash.tsx"],"hint":["ui/$(x).tsx"]}' -dash.tsx 'ui
 route
 check "covers: a leading dash or shell characters are part of the path" routed home,settings,hint
 
-# ── routes: scenes added to visual/scenes.json ─────────────────────────────
+# ── routes: scenes added or edited in visual/scenes.json ─────────────────────────────
 # adds <name> <jq filter> [<base>]: a PR on <base> that rewrites scenes.json with the filter; its marker says "none".
 adds() {
   fresh "adds-$1"
@@ -811,16 +811,48 @@ route
 check "new scene: one the check does not render is not selected" routed home
 
 for case in \
-  'changed|.scenes[1].path = "/other"|a scene was changed, removed, renamed or reordered' \
-  'removed|del(.scenes[1])|a scene was changed, removed, renamed or reordered' \
-  'renamed|.scenes[1].name = "prefs"|a scene was changed, removed, renamed or reordered' \
-  'reordered|.scenes |= [.[1], .[0]] + .[2:]|a scene was changed, removed, renamed or reordered' \
+  'removed|del(.scenes[1])|a check scene was removed or renamed' \
+  'renamed|.scenes[1].name = "prefs"|a check scene was removed or renamed' \
+  'reordered|.scenes |= [.[1], .[0]] + .[2:]|check scenes were reordered' \
+  'serial-gained|.scenes[1].serial = true|a check scene changed its serial value' \
+  'serial-lost|del(.scenes[3].serial)|a check scene changed its serial value' \
+  'check-gained|.scenes[6].tags = ["check"]|a scene became or stopped being a check scene' \
+  'check-lost|.scenes[1].tags = ["presentation"]|a scene became or stopped being a check scene' \
+  'stills-lost|.scenes[1].stills = false|a scene became or stopped being a check scene' \
   'duplicate|.scenes += [.scenes[0]]|a scene name is used twice' \
   'top|.clock = "2026-01-01T00:00:00Z"|a top-level setting changed'; do
   name=${case%%|*}; why=${case##*|}; filter=${case#*|}; filter=${filter%|*}
   adds "$name" "$filter | .scenes += [$NEW]"
   route
   check "new scene: $name too renders every scene" every "$why in visual/scenes.json"
+done
+
+# Edited scenes: any key but the name, the check tag and `serial`.
+EDIT='.scenes[1].steps = [{hover: "a"}]'
+adds edited "$EDIT"
+echo '<!-- visual-expect: hint -->' > "$STATE/pr_body"
+route
+check "edited scene: rendered with the marker's and the smoke set" routed hint,home,settings
+check "edited scene: the comment is told why" grep -qx "reason=the visual-expect of the PR + smoke + edited scenes" "$STATE/out"
+check "edited scene: and the log" printed "+ 1 edited scene(s) (settings): ROUTES=hint,home,settings"
+check "edited scene: and the step summary" grep -qF "+ 1 edited scene(s) (settings)" "$STATE/summary"
+
+adds edited-marker "$EDIT"
+: > "$STATE/pr_body"; : > "$STATE/closes"
+route
+check "edited scene: no marker still renders every scene" every "no visual-expect marker"
+
+adds edited-new "$EDIT | .scenes += [$NEW]"
+route
+check "edited scene: with a new one, both" routed home,settings,extra
+check "edited scene: and both reasons" grep -qx "reason=the visual-expect of the PR + smoke + new scenes + edited scenes" "$STATE/out"
+
+for filter in '.scenes[6].path = "/elsewhere"' 'del(.scenes[6])' '.scenes |= [.[6]] + .[:6]' \
+  '.scenes += [{name: "promo", path: "/p", tags: ["presentation"]}]'; do
+  adds presentation "$filter"
+  route
+  check "presentation scene: '$filter' changes nothing" routed home
+  check "presentation scene: '$filter' nor the reason" grep -qx "reason=the visual-expect of the PR + smoke" "$STATE/out"
 done
 
 adds harness ".scenes += [$NEW]"
@@ -841,15 +873,11 @@ for kind in missing broken; do
   check "new scene: a $kind fork-point scenes.json renders every scene" every "visual/scenes.json could not be compared with the fork point"
 done
 
-# Serial scenes: a new one must not run before an existing scene it could change.
+# Serial scenes: a new or edited one brings the later scenes it can affect.
 SERIAL='{name: "writer", path: "/w", serial: true}'
 adds serial-last ".scenes += [$SERIAL]"
 route
 check "new serial scene: last, with the earlier serial ones" routed home,writer,first,second,third
-
-adds serial-early ".scenes |= .[:4] + [$SERIAL] + .[4:]"
-route
-check "new serial scene: before a serial one, every scene" every "a new serial scene runs before existing ones"
 
 cg reset -q --hard "$BASE"
 jq '.scenes += [{name: "tail", path: "/tail"}]' "$C/visual/scenes.json" > "$TMP/scenes.json"
@@ -857,15 +885,27 @@ cp "$TMP/scenes.json" "$C/visual/scenes.json"; cg commit -qam tail
 in_order=$(cg rev-parse HEAD)
 jq '.workers = 3' "$TMP/scenes.json" > "$C/visual/scenes.json"; cg commit -qam workers
 parallel=$(cg rev-parse HEAD)
-BEFORE_TAIL=".scenes |= .[:-1] + [$SERIAL] + .[-1:]"
+# `second` edited, or a new scene in its place before it.
+EDIT_SERIAL='.scenes[4].steps = [{hover: "a"}]'
+NEW_SERIAL=".scenes |= .[:4] + [$SERIAL] + .[4:]"
 
-adds in-order "$BEFORE_TAIL" "$in_order"
-route BASE_SHA="$in_order"
-check "new serial scene: one worker renders in file order, so every scene" every "a new serial scene runs before existing ones"
+adds edited-parallel "$EDIT_SERIAL" "$parallel"
+route BASE_SHA="$parallel" SMOKE_ROUTES=
+check "edited serial scene: with workers, the serial ones before and after" routed second,third,first
+check "edited serial scene: says which" printed "+ 1 edited scene(s) (second) + 1 later scene(s) (third) + 1 earlier serial scene(s) (first):"
+check "edited serial scene: and the reason" grep -qx "reason=the visual-expect of the PR + edited scenes + later scenes + earlier serial scenes" "$STATE/out"
 
-adds parallel "$BEFORE_TAIL" "$parallel"
-route BASE_SHA="$parallel"
-check "new serial scene: with workers, only later serial ones matter" routed home,writer,first,second,third
+adds edited-in-order "$EDIT_SERIAL" "$in_order"
+route BASE_SHA="$in_order" SMOKE_ROUTES=
+check "edited serial scene: one worker, every scene after it" routed second,third,tail,first
+
+adds new-parallel "$NEW_SERIAL" "$parallel"
+route BASE_SHA="$parallel" SMOKE_ROUTES=
+check "new serial scene: before existing ones, with workers" routed writer,second,third,first
+
+adds new-in-order "$NEW_SERIAL" "$in_order"
+route BASE_SHA="$in_order" SMOKE_ROUTES=
+check "new serial scene: before existing ones, one worker" routed writer,second,third,tail,first
 
 adds two ".scenes += [$SERIAL, {name: \"writer2\", path: \"/w2\", serial: true}]" "$parallel"
 route BASE_SHA="$parallel"
@@ -880,6 +920,15 @@ for bad in '"$(touch pwned)"' '"a,b"' '"a\n::error::x"'; do
   # shellcheck disable=SC2016 # literal
   check "new scene: $bad runs nothing and is printed harmless" bash -c "[ ! -e '$C/pwned' ] && ! grep -q -F '\$(' '$STATE/stdout' && ! grep -q '^::error' '$STATE/stdout'"
 done
+
+# A later scene that cannot be named would be left out.
+cg reset -q --hard "$BASE"
+jq '.scenes += [{name: "a,b", path: "/x", serial: true}]' "$C/visual/scenes.json" > "$STATE/scenes.json"
+cp "$STATE/scenes.json" "$C/visual/scenes.json"; cg commit -qam comma
+comma=$(cg rev-parse HEAD)
+adds later-hostile '.scenes[3].steps = []' "$comma"
+route BASE_SHA="$comma"
+check "later scene: a name with a comma renders every scene" every "the later scene"
 
 echo "visual-check-comment: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

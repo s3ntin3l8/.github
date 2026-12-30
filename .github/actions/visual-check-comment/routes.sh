@@ -3,7 +3,8 @@
 # The answer is the output `routes`: the scenes of the PR's visual-expect plus SMOKE_ROUTES, plus those whose files
 # the PR changes per visual/covers.json (and the serial scenes before any serial one among them), or empty, which
 # renders every scene. Empty is the answer to every doubt, since a scene left out is only checked after the merge.
-# A PR whose only harness change is new scenes in visual/scenes.json is narrowed too, with the new check scenes added.
+# A PR whose only harness change is added or edited check scenes in visual/scenes.json is narrowed too, with those
+# scenes added (and the scenes after a `serial` one among them that it can affect).
 # Sourced by comment.sh, after expect.sh. Runs in the checkout of the PR's head.
 
 # The same matching as visual-kit's `--routes`: a scene name, or a path that matches itself and everything below it.
@@ -27,14 +28,16 @@ plain() { printf '%s' "$1" | tr -cd 'A-Za-z0-9._/-' | cut -c1-80; }
 # The scenes a check renders (visual-kit: the `check` tag, on by default; a loop-only scene has no shot).
 SHOT='select(((.tags // ["check", "audit"]) | index("check")) != null and .stills != false)'
 
-# $1 the fork point's scenes.json, $2 the PR's (files). Prints the check scenes the PR adds, one per line, when adding
-# scenes is all it does: compared as parsed JSON, the other keys are equal and the old scenes are all there, unchanged
-# and in order. Otherwise one line starting with `!`, the reason to render everything. Fails on unreadable input.
-# A new `serial` scene must come after every old check scene it could change: with `workers` above 1 the serial ones
+# $1 the fork point's scenes.json, $2 the PR's (files). Prints what the PR's changes to them require to be rendered, one
+# "<kind><TAB><name>" line per check scene: `new` and `edited` ones, then the unchanged ones `later` than a new or edited
+# `serial` one that it can affect. Compared as parsed JSON. Where that is not enough (a top-level key changed; a check
+# scene was removed, renamed or reordered, or changed its `serial` value; a scene became or stopped being a check scene),
+# one line starting with `!`, the reason to render everything. Other scenes do not matter. Fails on unreadable input.
+# A new or edited `serial` scene can change what a later check scene shows: with `workers` above 1 the serial ones
 # (the others render first), with 1 all of them (everything renders in file order). Both sides render with the PR's
-# scenes.json, but the fork point's app may not be able to run the new scene's steps: then only the head has its
+# scenes.json, but the fork point's app may not be able to run the scene's steps: then only the head has its
 # writes, and a later scene really differs.
-added_scenes() {
+changed_scenes() {
   jq -rn --slurpfile b "$1" --slurpfile h "$2" '
     def sound: length == 1 and (.[0] | type == "object" and (.scenes | type == "array"
       and all(.[]; type == "object" and (.name | type == "string"))));
@@ -43,23 +46,31 @@ added_scenes() {
     elif ([$b, $h] | all(.[]; unique_names)) | not then "!a scene name is used twice in"
     elif ($b[0] | del(.scenes)) != ($h[0] | del(.scenes)) then "!a top-level setting changed in"
     else INDEX($b[0].scenes[]; .name) as $old
-      | if [$h[0].scenes[] | select(.name | in($old))] != $b[0].scenes
-        then "!a scene was changed, removed, renamed or reordered in"
-        else [$h[0].scenes[] | '"$SHOT"'] as $shots
-          | (($h[0].workers // 1) <= 1) as $in_order
-          | if any(range($shots | length); . as $i
-                | ($shots[$i] | .serial == true and (.name | in($old) | not))
-                  and any($shots[$i + 1:][]; (.name | in($old)) and ($in_order or .serial == true)))
-            then "!a new serial scene runs before existing ones in"
-            else $shots[] | select(.name | in($old) | not) | .name | gsub("[[:cntrl:]]"; "?")
-            end
+      | INDEX($h[0].scenes[]; .name) as $now
+      | [$b[0].scenes[] | '"$SHOT"'] as $was
+      | [$h[0].scenes[] | '"$SHOT"'] as $shots
+      | INDEX($was[]; .name) as $waschecked
+      | INDEX($shots[]; .name) as $checked
+      | def kind: if (.name | in($waschecked)) | not then "new" elif . != $waschecked[.name] then "edited" else null end;
+        def line($k): "\($k)\t\(.name | gsub("[[:cntrl:]]"; "?"))";
+        if any($was[]; .name | in($now) | not) then "!a check scene was removed or renamed in"
+        elif any($was[]; .name | in($checked) | not) or any($shots[]; kind == "new" and (.name | in($old)))
+        then "!a scene became or stopped being a check scene in"
+        elif [$shots[].name | select(in($waschecked))] != [$was[].name] then "!check scenes were reordered in"
+        elif any($shots[]; kind == "edited" and (.serial // false) != ($waschecked[.name].serial // false))
+        then "!a check scene changed its serial value in"
+        else (($h[0].workers // 1) <= 1) as $in_order
+          | ([range($shots | length) | select($shots[.] | kind != null and .serial == true)] | first) as $from
+          | ($shots[] | kind as $k | select($k != null) | line($k)),
+            (if $from == null then empty
+             else $shots[$from + 1:][] | select(kind == null and ($in_order or .serial == true)) | line("later") end)
         end
     end'
 }
 
 routes() {
   local config=visual/scenes.json extra scenes found tmp source line word rc entry names routes="" selected="" smoke=0 n
-  local checked serial name pending="" earlier="" old fresh="" new=()
+  local checked serial name pending="" earlier="" old changes="" new=() edited=() later=()
   local covers=visual/covers.json entries kind value known=0 covered=()
   out() { if [ -n "${GITHUB_OUTPUT:-}" ]; then printf '%s\n' "$1" >> "$GITHUB_OUTPUT"; fi; }
   note() { say "$1"; printf '%s\n' "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
@@ -85,10 +96,10 @@ routes() {
   if [ "$rc" -eq 1 ]; then
     old=$(mktemp) || { all "no temporary file"; return 0; }
     rc=0
-    git show "$BASE_SHA:$config" > "$old" 2>/dev/null && fresh=$(added_scenes "$old" "$config" 2>/dev/null) || rc=$?
+    git show "$BASE_SHA:$config" > "$old" 2>/dev/null && changes=$(changed_scenes "$old" "$config" 2>/dev/null) || rc=$?
     rm -f "$old"
     [ "$rc" -eq 0 ] || { all "$config could not be compared with the fork point"; return 0; }
-    [[ "$fresh" != '!'* ]] || { all "${fresh#!} $config"; return 0; }
+    [[ "$changes" != '!'* ]] || { all "${changes#!} $config"; return 0; }
   else
     [ "$rc" -eq 0 ] || { all "the harness could not be compared with the fork point"; return 0; }
   fi
@@ -130,15 +141,20 @@ routes() {
     smoke=1
   done < <(printf '%s\n' "${SMOKE_ROUTES:-}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
 
-  # A new scene has no screenshot anyone has seen, so it is rendered whether or not the marker names it.
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { all "the new scene \`$(plain "$name")\` cannot be named in ROUTES"; return 0; }
+  # A new or edited scene has no screenshot anyone has seen, so it is rendered whether or not the marker names it; so is
+  # a later one that it can affect.
+  while IFS=$'\t' read -r kind name; do
+    [ -n "$kind" ] || continue
+    [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { all "the $kind scene \`$(plain "$name")\` cannot be named in ROUTES"; return 0; }
     ! grep -qxF -- "$name" <<< "$selected" || continue
     add "$name"
     selected="$selected$name"$'\n'
-    new+=("$name")
-  done <<< "$fresh"
+    case $kind in
+      new) new+=("$name") ;;
+      edited) edited+=("$name") ;;
+      *) later+=("$name") ;;
+    esac
+  done <<< "$changes"
 
   # visual/covers.json ({"<scene>": ["<path pattern>", ...]}): a scene is rendered too when the PR changes a file one of
   # its patterns matches. Its names and patterns are the PR's: printed through `plain`, given to git only as a pathspec.
@@ -208,6 +224,12 @@ routes() {
   if [ "${#new[@]}" -gt 0 ]; then
     also=" + ${#new[@]} new scene(s) ($(printf '%s\n' "${new[@]}" | paste -sd, - | sed 's/,/, /g'))"
   fi
+  if [ "${#edited[@]}" -gt 0 ]; then
+    also="$also + ${#edited[@]} edited scene(s) ($(printf '%s\n' "${edited[@]}" | paste -sd, - | sed 's/,/, /g'))"
+  fi
+  if [ "${#later[@]}" -gt 0 ]; then
+    also="$also + ${#later[@]} later scene(s) ($(printf '%s\n' "${later[@]}" | paste -sd, - | sed 's/,/, /g'))"
+  fi
   if [ "${#covered[@]}" -gt 0 ]; then
     also="$also + ${#covered[@]} scene(s) of changed files ($(for name in "${covered[@]}"; do plain "$name"; done | paste -sd, - | sed 's/,/, /g'))"
   fi
@@ -216,6 +238,8 @@ routes() {
   fi
   note "Narrowed to $n scene(s) from $reason$also: ROUTES=$routes"
   [ "${#new[@]}" -eq 0 ] || reason="$reason + new scenes"
+  [ "${#edited[@]}" -eq 0 ] || reason="$reason + edited scenes"
+  [ "${#later[@]}" -eq 0 ] || reason="$reason + later scenes"
   [ "${#covered[@]}" -eq 0 ] || reason="$reason + changed files"
   [ "${#added[@]}" -eq 0 ] || reason="$reason + earlier serial scenes"
   out "routes=$routes"
