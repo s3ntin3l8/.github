@@ -9,6 +9,9 @@
 #                PR body, or an issue the PR closes, states which scenes it means to change
 #                (`<!-- visual-expect: a, b -->`), what changed against that statement. A hidden line records the
 #                scenes this check saw change (`<!-- visual-kit:changed: a, b -->`), for the drift check after merge.
+#                A report whose `base.available` is false (the merge base does not start) compared nothing: the comment
+#                says so, leaves the expectations out and records no scene. MODE=drift gives no verdict for one and
+#                sets the `base-unavailable` output.
 #   MODE=gallery after the report was published to GitHub Pages (PAGES_URL): put a link to it and small base / head /
 #                diff images of the changed shots into the sticky comment, replacing an earlier gallery.
 #   MODE=drift   on a push to the default branch, after the commit was checked against an earlier one (PARENT_SHA, "the
@@ -157,6 +160,10 @@ narrowed_line() {
   fi
 }
 
+# visual-kit writes `base.available: false` when the compared commit does not start: it rendered the working tree alone,
+# every entry reads `new`, and nothing was compared. A report without the field had a comparison.
+no_base() { [ -f "$1" ] && jq -e '.base.available == false' "$1" >/dev/null 2>&1; }
+
 report() {
   local summary="$REPORT_PATH/summary.md" json="$REPORT_PATH/summary.json" body expect
   if [ -f "$summary" ]; then
@@ -176,14 +183,16 @@ report() {
       if [ -n "$open_fence" ]; then body="$body"$'\n'"$open_fence"; fi
       body="$body"$'\n\n'"_(summary truncated; the full report is in the artifact)_"
     fi
-    if [[ "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+    if [[ "${BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] && ! no_base "$json"; then
       body="$body"$'\n\n'"_Compared against the fork point \`${BASE_SHA:0:7}\`: newer commits on the base branch are not part of this diff._"
     fi
   else
     body="## Visual check"$'\n\n'"The check produced no report; see the run log."
   fi
   if [ -n "${NARROWED:-}" ]; then body="$(narrowed_line "$json")"$'\n\n'"$body"; fi
-  if [ -f "$json" ]; then
+  # Nothing of the report's `base.reason` or `base.log` goes in here: they are the app's own output.
+  if no_base "$json"; then body="> ⚠️ **No comparison:** the merge base does not start, so this report shows this pull request's render alone."$'\n\n'"$body"; fi
+  if [ -f "$json" ] && ! no_base "$json"; then
     live_body
     # Before the table's details: what the author has to look at first.
     expect=$(expectations "$json" 2>/dev/null) || expect=""
@@ -194,6 +203,8 @@ report() {
   if [ -f "$json" ]; then
     local seen
     seen=$(jq -r "[.entries[] | select(.result != \"same\") | $SCENE] | unique | join(\", \")" "$json" 2>/dev/null) || seen=""
+    # Without a comparison no scene was shown as changed: recording them would hide later drift.
+    if no_base "$json"; then seen=""; fi
     if [ -n "$seen" ]; then body="$body"$'\n'"$RECORD $seen -->"; else body="$body"$'\n'"$RECORD none -->"; fi
   fi
   put "$(sticky)" "$body"
@@ -238,6 +249,12 @@ drift() {
   # judged=true only once a verdict exists: the drift job reports "could not judge" for anything else.
   judged() { output "judged=true"; output "drift=$1"; }
   if [ ! -f "$json" ]; then note "No report for \`$short\`: drift could not be judged (see the check step)."; return 0; fi
+  # No verdict: the drift job warns when this commit's own render was filed, and fails otherwise.
+  if no_base "$json"; then
+    output "base-unavailable=true"
+    note "Drift not checked: the compared commit does not start (\`$short\` against \`${PARENT_SHA:0:7}\`)."
+    return 0
+  fi
   # visual-kit's report has no field for "the base capture failed": a scene that failed on the parent is just missing
   # there, so its entries read `new`, as a scene added by the commit does. What tells them apart is the parent's own
   # scene list: a `new` entry of a scene the parent already had cannot have been added by this commit, so it was not
