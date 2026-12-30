@@ -66,6 +66,16 @@ on:
         required: false
         type: boolean
         default: false
+      repeat:
+        description: >-
+          Capture the head this many times (1 to 99) and fail the check step when two captures of the same tree differ
+          (the target gets REPEAT=<n> above 1). Needs visual-kit 0.4.0 or newer. Costs `repeat - 1` extra captures of
+          the head, so `timeout-minutes` may have to go up. With `narrow-prs` only the narrowed scenes are repeated.
+          For pull requests only, pass an expression on `github.event_name`. On a `drift-check` push, captures that
+          disagree mean the commit's render is not filed.
+        required: false
+        type: number
+        default: 1
       health-gate:
         description: >-
           Also publish a separate `health` job (shown as `<caller job> / health`) that goes red when the PR adds a
@@ -210,6 +220,8 @@ jobs:
       ROUTES: ${{ inputs.routes }}
       REPORT_PATH: ${{ inputs.report-path }}
       HEALTH_GATE: ${{ inputs.health-gate && '1' || '0' }}
+      # Not named REPEAT: the target would inherit it from the environment even at 1.
+      REPEAT_INPUT: ${{ inputs.repeat }}
       # A pull request compares with its base branch; a push to the default branch renders that branch's own base.
       BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
     steps:
@@ -372,6 +384,10 @@ jobs:
           PARENT_MISSED: ${{ steps.parent.outcome == 'success' && steps.parent.outputs.cache-hit != 'true' && '1' || '0' }}
         run: |
           set -euo pipefail
+          if ! [[ "$REPEAT_INPUT" =~ ^[1-9][0-9]?$ ]]; then
+            echo "::error::The \`repeat\` input must be a whole number from 1 to 99."
+            exit 1
+          fi
           args=("BASE=origin/$BASE_REF")
           # drift-check: this commit against the earlier one, and file this commit's render for the next run (CACHE_HEAD).
           if [ "$DRIFT" = 1 ] && [ -n "$PARENT" ]; then
@@ -386,9 +402,11 @@ jobs:
           fi
           if [ -n "$ROUTES" ]; then args+=("ROUTES=$ROUTES"); fi
           if [ "$HEALTH_GATE" = 1 ]; then args+=("HEALTH_GATE=1"); fi
+          if [ "$REPEAT_INPUT" -gt 1 ]; then args+=("REPEAT=$REPEAT_INPUT"); fi
           rc=0
           filed=0
-          rm -f "$(dirname "$REPORT_PATH")/cached-head"
+          out=$(dirname "$REPORT_PATH")
+          rm -rf "$out/cached-head" "$out"/determinism-*
           make "$TARGET" "${args[@]}" || rc=$?
           # Only an entry visual-kit really filed is saved under this commit's key (its `cached-head` marker, CONTRACT.md):
           # a saved folder without it would be an exact cache hit for every later run, which then renders the base itself
@@ -399,14 +417,37 @@ jobs:
           elif [ "$DRIFT" = 1 ]; then
             echo "::notice::visual-kit did not file this commit's render (CACHE_HEAD needs visual-kit 0.6.0+; see the log for why): the next run renders it again."
           fi
+          # visual-kit's determinism self-check (REPEAT): make hides its exit code 4, so the reports tell. File names
+          # come from the PR's scenes.json, so only plain characters reach the summary.
+          differing="$RUNNER_TEMP/determinism-differing.jsonl"
+          : > "$differing"
+          for report in "$out"/determinism-*/summary.json; do
+            [ -f "$report" ] || continue
+            jq -c '.entries[] | select(.result != "same") | [.file, .result] | map(tostring | gsub("[^A-Za-z0-9._/-]"; "?") | .[0:160])' \
+              "$report" >> "$differing" || echo "::warning::Could not read a determinism report."
+          done
+          unstable=0
+          if [ -s "$differing" ]; then
+            unstable=1
+            echo "nondeterministic=true" >> "$GITHUB_OUTPUT"
+            echo "determinism-path=$out/determinism-*" >> "$GITHUB_OUTPUT"
+            echo "::error::Not deterministic: two captures of the same tree differ. See the job summary and the visual-check-determinism artifact."
+            {
+              echo "## Not deterministic"
+              echo
+              jq -rs 'unique | (.[:20][] | "- `\(.[0])`: \(.[1])"), (if length > 20 then "- and \(length - 20) more" else empty end)' "$differing"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
           # With the gate on, the target exits non-zero for a health verdict; that is the `health` job's to report
           # (make folds every failure into exit 2, so the report is what tells a verdict from a broken run). Only a
           # report that says `health.ok == false` counts: every 0.3.0+ report carries `health`, including one from a
           # run where a scene failed to render (ok stays true there), and that failure must stay red.
-          if [ "$rc" -ne 0 ] && [ "$HEALTH_GATE" = 1 ] && jq -e '.health.ok == false' "$REPORT_PATH/summary.json" >/dev/null 2>&1; then
+          # A determinism failure in the same run is not the health job's, so it stays.
+          if [ "$rc" -ne 0 ] && [ "$unstable" = 0 ] && [ "$HEALTH_GATE" = 1 ] && jq -e '.health.ok == false' "$REPORT_PATH/summary.json" >/dev/null 2>&1; then
             echo "The target exited $rc after writing a report with a health verdict; the health job reports it."
             rc=0
           fi
+          if [ "$unstable" = 1 ] && [ "$rc" -eq 0 ]; then rc=1; fi
           # Only a run that rendered is "not checked"; a broken one stays without a verdict, which the drift job fails.
           # So does one that filed nothing: the next push would miss too, and drift would never be checked again.
           if [ "$rc" -eq 0 ] && [ "$DRIFT" = 1 ] && [ "$PARENT_MISSED" = 1 ]; then
@@ -433,6 +474,17 @@ jobs:
           path: ${{ inputs.report-path }}
           retention-days: ${{ inputs.retention-days }}
           if-no-files-found: ignore
+
+      # An artifact of its own: a second path above would move the report artifact's root, which `publish` and
+      # `health` read `summary.json` from.
+      - name: Upload the determinism reports
+        if: ${{ !cancelled() && steps.check.outputs.nondeterministic == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: visual-check-determinism
+          path: ${{ steps.check.outputs.determinism-path }}
+          retention-days: ${{ inputs.retention-days }}
+          include-hidden-files: true # visual-kit's out folder is `visual/.out`
 
       - name: Save this commit's render as a base
         # drift-check: the next push (checked against this commit) and pull requests branching from it reuse it.
