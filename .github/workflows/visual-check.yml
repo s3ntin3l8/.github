@@ -90,7 +90,9 @@ on:
       base-cache:
         description: >-
           Keep the merge base's render in the Actions cache (keyed on the merge-base commit and the harness the
-          base is rendered with), so a later run on the same base renders only the PR. visual-kit checks its own
+          base is rendered with), so a later run on the same base renders only the PR. A pull request that changes a
+          `cacheKeyFiles` path (a lockfile) also looks up the base filed with the base commit's own copy of it, which
+          visual-kit uses when it can render the base with its own dependencies. visual-kit checks its own
           cache key on top (image, scenes.json, hooks, harness), so a stale entry is never reused. Call this workflow
           on `push` to the default branch as well to render each new base once, before the pull requests need it.
         required: false
@@ -311,8 +313,12 @@ jobs:
           # baseHarness and cacheKeyFiles. Blob ids of exactly those, so an unrelated change under visual/ does not miss
           # a base that is still valid.
           extra=()
+          base_harness=()
+          cache_files=()
           if [ -f visual/scenes.json ]; then
             mapfile -t extra < <(jq -r '((.baseHarness // []) + (.cacheKeyFiles // []))[]' visual/scenes.json)
+            mapfile -t base_harness < <(jq -r '(.baseHarness // [])[]' visual/scenes.json)
+            mapfile -t cache_files < <(jq -r '(.cacheKeyFiles // [])[]' visual/scenes.json)
           fi
           paths=(visual/scenes.json visual/hooks.mjs visual/host-hooks.sh visual/Dockerfile "${extra[@]}")
           # visual/covers.json only picks a narrowed check's scenes, so it is left out even under a listed directory.
@@ -324,26 +330,55 @@ jobs:
             if git diff --quiet "$merge_base" HEAD -- "${paths[@]}"; then changed=false; else changed=true; fi
             echo "harness-changed=$changed" >> "$GITHUB_OUTPUT"
           fi
-          echo "key=visual-kit-base-$merge_base-$harness" >> "$GITHUB_OUTPUT"
-          echo "head-key=visual-kit-base-$(git rev-parse HEAD)-$harness" >> "$GITHUB_OUTPUT"
-          echo "Base render cache key: visual-kit-base-$merge_base-$harness"
+          # Two keys for the base. `tree-key` is the one above: a base rendered with this checkout's dependencies.
+          # `key`, the base's own, counts the cacheKeyFiles with their content in the base commit, so it is the
+          # `head-key` a push run saved for that commit when nothing else differs. A cacheKeyFiles path that baseHarness
+          # (or the fixed list) also covers keeps this checkout's content, as it is rendered with it. The two are the same
+          # unless a cacheKeyFiles path differs. Worked out in a scratch index, so the checkout is left alone.
+          own=$harness
+          if [ "${#cache_files[@]}" -gt 0 ]; then
+            index="$RUNNER_TEMP/visual-kit-base-index"
+            GIT_INDEX_FILE="$index" git read-tree HEAD
+            GIT_INDEX_FILE="$index" git reset -q "$merge_base" -- "${cache_files[@]}"
+            GIT_INDEX_FILE="$index" git reset -q HEAD -- "${paths[@]:0:4}" "${base_harness[@]}"
+            own=$(GIT_INDEX_FILE="$index" git ls-files -s -- "${paths[@]}" | sha256sum | cut -c1-16)
+            rm -f "$index"
+          fi
+          {
+            echo "key=visual-kit-base-$merge_base-$own"
+            echo "tree-key=visual-kit-base-$merge_base-$harness"
+            echo "head-key=visual-kit-base-$(git rev-parse HEAD)-$harness"
+          } >> "$GITHUB_OUTPUT"
+          echo "Base render cache key: visual-kit-base-$merge_base-$own (with this checkout's dependencies: visual-kit-base-$merge_base-$harness)"
+
+      - name: Restore the base render made with this checkout's dependencies
+        # Only when the two keys differ (a cacheKeyFiles change): an older visual-kit, or a repository without
+        # `baseDepsSetup`, files its base under this one. Before the own key's restores, so theirs wins a shared file.
+        id: base-tree
+        if: ${{ inputs.base-cache && steps.base-key.outputs.key != steps.base-key.outputs.tree-key }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/visual-kit-cache/visual-kit
+          key: ${{ steps.base-key.outputs.tree-key }}
 
       - name: Restore the base render
         # For drift-check: when a miss should render both sides, so that drift is judged.
+        # Saved after the check (below), which knows whose dependencies the base was rendered with.
+        id: base
         if: ${{ inputs.base-cache && steps.narrow.outputs.routes == '' && (env.DRIFT != '1' || inputs.drift-on-miss || steps.base-key.outputs.harness-changed == 'true') }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # Only visual-kit's own cache root (`$XDG_CACHE_HOME/visual-kit`, XDG_CACHE_HOME set for the check step
           # below), not all of XDG_CACHE_HOME: anything else the demo caches there (a Chromium download) stays out.
-          # The restore, the parent restore, the narrowed restore and the save must all use this one path: it is
-          # part of the cache version, so a step with another path never finds what the others filed.
+          # Every restore and save of a render must use this one path: it is part of the cache version, so a step with
+          # another path never finds what the others filed.
           path: ${{ runner.temp }}/visual-kit-cache/visual-kit
           key: ${{ steps.base-key.outputs.key }}
 
       - name: Restore the parent's render
         # The other drift-check case; the two conditions must stay exact opposites on a drift run.
-        # Restore only: on a miss this run renders its own commit alone, and the post step of `actions/cache` would
-        # save that under the parent's key, an exact hit without the parent's render for every later run.
+        # Never saved under this key: on a miss this run renders its own commit alone, and that under the parent's key
+        # would be an exact hit without the parent's render for every later run.
         id: parent
         if: ${{ env.DRIFT == '1' && !inputs.drift-on-miss && steps.base-key.outputs.harness-changed != 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -352,7 +387,7 @@ jobs:
           key: ${{ steps.base-key.outputs.key }}
 
       - name: Restore the base render for a narrowed check
-        # Restore only: on a miss this run renders its routes alone, and saving that under the full render's key would
+        # Never saved: on a miss this run renders its routes alone, and saving that under the full render's key would
         # hide the default branch's full render from this pull request's later runs.
         if: ${{ inputs.base-cache && steps.narrow.outputs.routes != '' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -411,7 +446,7 @@ jobs:
           rc=0
           filed=0
           out=$(dirname "$REPORT_PATH")
-          rm -rf "$out/cached-head" "$out"/determinism-*
+          rm -rf "$out/cached-head" "$out/base-deps" "$out"/determinism-*
           make "$TARGET" "${args[@]}" || rc=$?
           # Only an entry visual-kit really filed is saved under this commit's key (its `cached-head` marker, CONTRACT.md):
           # a saved folder without it would be an exact cache hit for every later run, which then renders the base itself
@@ -470,6 +505,38 @@ jobs:
             fi
           fi
           exit "$rc"
+
+      - name: Pick the key to save the base render under
+        # Only after a full restore of the base (never for a narrowed check, nor a drift run that restored the parent
+        # only) and a job that succeeded so far. visual-kit's `base-deps` says `own` when the base was rendered with its
+        # own dependencies; anything else, an older visual-kit's missing file included, goes under `tree-key`, so that
+        # a base rendered with the pull request's dependencies is never filed as the base's own.
+        id: base-save
+        if: ${{ inputs.base-cache && steps.base.outcome == 'success' }}
+        env:
+          OWN_KEY: ${{ steps.base-key.outputs.key }}
+          OWN_HIT: ${{ steps.base.outputs.cache-hit }}
+          TREE_KEY: ${{ steps.base-key.outputs.tree-key }}
+          TREE_HIT: ${{ steps.base-tree.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "$(cat "$(dirname "$REPORT_PATH")/base-deps" 2>/dev/null)" = own ] || [ "$OWN_KEY" = "$TREE_KEY" ]; then
+            key=$OWN_KEY hit=$OWN_HIT
+          else
+            key=$TREE_KEY hit=$TREE_HIT
+          fi
+          # A merge base that does not start left no base. The folder can still hold what the other key restored, and
+          # saved it would be an exact hit without a usable base for every later run.
+          if [ "$hit" != true ] && ! jq -e '.base.available == false' "$REPORT_PATH/summary.json" >/dev/null 2>&1; then
+            echo "key=$key" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save the base render
+        if: ${{ steps.base-save.outputs.key != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/visual-kit-cache/visual-kit
+          key: ${{ steps.base-save.outputs.key }}
 
       - name: Upload the report
         if: ${{ !cancelled() }}

@@ -23,7 +23,7 @@ report = next(s for s in steps if s.get("name") == "Comment the summary on the P
 key = next(s for s in steps if s.get("id") == "base-key")
 open(sys.argv[2] + "/key.sh", "w").write(key["run"])
 # The two restore steps' `if:`, evaluated for every drift case: exactly one may run. Both would let the post step of
-# `actions/cache` file a head-only render under the parent's key.
+# `base-save` save a head-only render under the parent's key.
 import itertools, re
 names = ("Restore the base render", "Restore the parent's render", "Restore the base render for a narrowed check")
 restore = [next(s for s in steps if s.get("name") == n) for n in names]
@@ -43,12 +43,41 @@ for drift, on_miss, changed, routes in cases:
     want = (not want_parent and not routes, want_parent, bool(routes))
     if got != want:
         sys.exit(f"FAIL: restore conditions for DRIFT={drift} drift-on-miss={on_miss} harness-changed={changed!r} routes={routes!r}: {got}, want {want}")
-# All four cache steps use visual-kit's own folder under the check step's XDG_CACHE_HOME, and nothing wider.
+# The working-tree key's restore runs only when the keys differ, and the base is saved only after a full restore.
+named = {s.get("name"): s for s in steps}
+tree = named["Restore the base render made with this checkout's dependencies"]
+pick = named["Pick the key to save the base render under"]
+base_save = named["Save the base render"]
+for cache, own, other in itertools.product((False, True), ("a", "b"), ("a",)):
+    got = runs(tree["if"], {"inputs.base-cache": cache, "steps.base-key.outputs.key": own, "steps.base-key.outputs.tree-key": other})
+    if got != (cache and own != other):
+        sys.exit(f"FAIL: the working-tree restore for base-cache={cache} keys {own}/{other}: {got}")
+for cache, outcome in itertools.product((False, True), ("success", "skipped")):
+    if runs(pick["if"], {"inputs.base-cache": cache, "steps.base.outcome": outcome}) != (cache and outcome == "success"):
+        sys.exit(f"FAIL: the save key is picked only after the full restore ({cache}, {outcome})")
+for k in ("", "k"):
+    if runs(base_save["if"], {"steps.base-save.outputs.key": k}) != bool(k):
+        sys.exit("FAIL: nothing is saved without a key")
+# No status function in either `if:`, so GitHub adds success(): a failed job saves no base.
+if any(re.search(r"(always|failure|cancelled|success)\(", s["if"]) for s in (pick, base_save)):
+    sys.exit("FAIL: the base is saved only when the job succeeded so far")
+order = [steps.index(s) for s in (key, tree, *restore, check, pick, base_save)]
+if order != sorted(order) or restore[0].get("id") != "base" or tree.get("id") != "base-tree" or pick.get("id") != "base-save":
+    sys.exit("FAIL: restore, check, pick, save, in that order, under those ids")
+if pick["env"] != {"OWN_KEY": "${{ steps.base-key.outputs.key }}", "OWN_HIT": "${{ steps.base.outputs.cache-hit }}",
+                   "TREE_KEY": "${{ steps.base-key.outputs.tree-key }}", "TREE_HIT": "${{ steps.base-tree.outputs.cache-hit }}"}:
+    sys.exit("FAIL: the pick step's inputs")
+if tree["with"]["key"] != "${{ steps.base-key.outputs.tree-key }}" or base_save["with"]["key"] != "${{ steps.base-save.outputs.key }}":
+    sys.exit("FAIL: the cache keys")
+if any(not s["uses"].startswith("actions/cache/restore@") for s in [tree, *restore]) or not base_save["uses"].startswith("actions/cache/save@"):
+    sys.exit("FAIL: the base uses restore-only and save-only cache actions")
+open(sys.argv[2] + "/pick.sh", "w").write(pick["run"])
+# All the cache steps of a render use visual-kit's own folder under the check step's XDG_CACHE_HOME, and nothing wider.
 save = next(s for s in steps if s.get("name") == "Save this commit's render as a base")
 want_path = "${{ runner.temp }}/visual-kit-cache/visual-kit"
 if check["env"]["XDG_CACHE_HOME"] + "/visual-kit" != want_path:
     sys.exit("FAIL: the cache path must be visual-kit's folder under the check step's XDG_CACHE_HOME")
-for s in restore + [save]:
+for s in restore + [tree, save, base_save]:
     if s["with"]["path"] != want_path:
         sys.exit(f"FAIL: {s['name']!r} caches {s['with']['path']!r}, want {want_path!r}")
 # A narrowed run restores the full render's key and never saves under it.
@@ -304,12 +333,13 @@ key() {
   export STATE="$TMP/key-$1"; shift
   mkdir -p "$STATE"; : > "$STATE/out"
   g update-ref refs/remotes/origin/main HEAD
-  (cd "$K" && env DRIFT=1 BEFORE= BASE_REF=main TIP_FILE="$STATE/tip" GITHUB_OUTPUT="$STATE/out" "$@" \
+  (cd "$K" && env DRIFT=1 BEFORE= BASE_REF=main TIP_FILE="$STATE/tip" GITHUB_OUTPUT="$STATE/out" RUNNER_TEMP="$STATE" "$@" \
     bash --noprofile --norc -eo pipefail "$TMP/key.sh" > "$STATE/stdout" 2>&1)
   echo $? > "$STATE/rc"
 }
 keys_ok() {
   grep -qx 0 "$STATE/rc" && grep -qEx "key=visual-kit-base-[0-9a-f]{40}-[0-9a-f]{16}" "$STATE/out" &&
+    grep -qEx "tree-key=visual-kit-base-[0-9a-f]{40}-[0-9a-f]{16}" "$STATE/out" &&
     grep -qEx "head-key=visual-kit-base-[0-9a-f]{40}-[0-9a-f]{16}" "$STATE/out"
 }
 commit app.js two
@@ -373,6 +403,103 @@ check "key: a re-run of an older commit falls back to before" based_on "$a"
 # What the note step writes is what the key step reads.
 (cd "$K" && RUNNER_TEMP="$TMP/noted" bash -eo pipefail "$TMP/tip.sh")
 check "tip: the rendered commit is written" grep -qx "$b" "$TMP/noted/visual-kit-tip/sha"
+
+# ── The base's own key and the working-tree key ──────────────────────────────
+K="$TMP/own-keys"
+git init -q "$K"
+commit visual/scenes.json '{"baseHarness":["scripts/demo"],"cacheKeyFiles":["package-lock.json","new.lock","scripts/demo/deps.txt","deps"]}'
+commit package-lock.json one
+commit scripts/demo/deps.txt one
+commit deps/a.txt one
+commit app.js one
+main=$(g rev-parse HEAD)
+val() { sed -n "s/^$1=//p" "$STATE/out"; }
+# The key step as it was before this change, on the checkout: the merge base plus this checkout's blobs.
+old_key() {
+  printf 'visual-kit-base-%s-%s' "$main" "$(g ls-files -s -- visual/scenes.json visual/hooks.mjs visual/host-hooks.sh visual/Dockerfile \
+    scripts/demo package-lock.json new.lock scripts/demo/deps.txt deps ':(exclude)visual/covers.json' | sha256sum | cut -c1-16)"
+}
+# The `head-key` of a push run on the merge base.
+key base-push BEFORE=
+pushed_key=$(val head-key)
+# pull <name>: the key step on a pull request whose commits follow `main`.
+pull() {
+  export STATE="$TMP/key-$1"
+  mkdir -p "$STATE"; : > "$STATE/out"
+  g update-ref refs/remotes/origin/main "$main"
+  (cd "$K" && env DRIFT=0 BEFORE= BASE_REF=main TIP_FILE="$STATE/tip" GITHUB_OUTPUT="$STATE/out" RUNNER_TEMP="$STATE" \
+    bash --noprofile --norc -eo pipefail "$TMP/key.sh" > "$STATE/stdout" 2>&1)
+  echo $? > "$STATE/rc"
+}
+branch() { g reset -q --hard "$main"; }
+own_is_base() { keys_ok && [ "$(val key)" = "$pushed_key" ] && [ "$(val tree-key)" = "$(old_key)" ] && [ "$(val key)" != "$(val tree-key)" ]; }
+
+branch; commit app.js two; pull same
+check "own key: no listed path changed, both keys as before" test "$(val key) $(val tree-key)" = "$(old_key) $(old_key)"
+check "own key: which is the base's head-key" test "$(val key)" = "$pushed_key"
+branch; commit package-lock.json two; pull lock
+check "own key: a lockfile change finds the base's push render" own_is_base
+check "own key: the checkout is left alone" test -z "$(g status --porcelain)"
+branch; commit deps/a.txt two; commit deps/b.txt one; pull dir
+check "own key: a cacheKeyFiles folder" own_is_base
+branch; g rm -q package-lock.json; g commit -q -m rm; pull gone
+check "own key: a cacheKeyFiles path only in the base" own_is_base
+branch; commit new.lock one; pull added
+check "own key: a cacheKeyFiles path only in the pull request" own_is_base
+for path in visual/scenes.json scripts/demo/seed.sh scripts/demo/deps.txt; do
+  branch; commit package-lock.json two
+  if [ "$path" = visual/scenes.json ]; then commit "$path" "$(jq -c '.x = 1' "$K/$path")"; else commit "$path" two; fi
+  pull "harness-${path##*/}"
+  check "own key: a $path change is not the base's render" test "$(val key)" != "$pushed_key"
+done
+branch; commit scripts/demo/deps.txt two; pull covered
+check "own key: a cacheKeyFiles path under baseHarness counts with the pull request's content" test "$(val key)" = "$(val tree-key)"
+
+# The key the base is saved under.
+# pick <name> <base-deps or -> [VAR=value…]
+pick() {
+  export STATE="$TMP/pick-$1"
+  mkdir -p "$STATE/visual/.out/check/report"; : > "$STATE/out"
+  if [ "$2" != - ]; then printf '%s\n' "$2" > "$STATE/visual/.out/check/base-deps"; fi
+  shift 2
+  (cd "$STATE" && env OWN_KEY=own-k OWN_HIT=false TREE_KEY=tree-k TREE_HIT=false REPORT_PATH=visual/.out/check/report \
+    GITHUB_OUTPUT="$STATE/out" "$@" bash --noprofile --norc -eo pipefail "$TMP/pick.sh" > "$STATE/stdout" 2>&1)
+  echo $? > "$STATE/rc"
+}
+saved() { grep -qx 0 "$STATE/rc" && [ "$(cat "$STATE/out")" = "${1:+key=$1}" ]; }
+pick own own
+check "save: own dependencies" saved own-k
+pick tree working-tree
+check "save: the pull request's dependencies" saved tree-k
+pick missing -
+check "save: an older visual-kit writes no file" saved tree-k
+pick other owned
+check "save: anything else is working-tree" saved tree-k
+pick own-hit own OWN_HIT=true
+check "save: own, restored by an exact hit" saved
+pick tree-hit working-tree TREE_HIT=true
+check "save: working-tree, restored by an exact hit" saved
+pick own-other-hit own TREE_HIT=true
+check "save: own, though the other key hit" saved own-k
+pick tree-other-hit - OWN_HIT=true
+check "save: working-tree, though the own key hit" saved tree-k
+pick one - TREE_KEY=own-k TREE_HIT=
+check "save: one key" saved own-k
+pick one-hit - TREE_KEY=own-k OWN_HIT=true TREE_HIT=
+check "save: one key, exact hit" saved
+mkdir -p "$TMP/pick-nobase/visual/.out/check/report"
+echo '{"base":{"available":false}}' > "$TMP/pick-nobase/visual/.out/check/report/summary.json"
+pick nobase -
+check "save: nothing for a merge base that does not start" saved
+# A leftover `base-deps` of an earlier run does not count.
+mkdir -p "$TMP/repo/visual/.out/check"
+export STATE="$TMP/leftover-deps"; mkdir -p "$STATE"; : > "$STATE/out"; : > "$STATE/summary"
+echo own > "$TMP/repo/visual/.out/check/base-deps"
+(cd "$TMP/repo" && env PATH="$TMP/bin:$PATH" DRIFT=0 PARENT= BASE_REF=main TARGET=visual-check ROUTES= HEALTH_GATE=0 REPEAT_INPUT=1 \
+  REPORT_PATH=visual/.out/check/report RUNNER_TEMP="$STATE" GITHUB_OUTPUT="$STATE/out" GITHUB_STEP_SUMMARY="$STATE/summary" \
+  bash --noprofile --norc -eo pipefail "$TMP/check.sh" > "$STATE/stdout" 2>&1)
+echo $? > "$STATE/rc"
+check "leftover base-deps: deleted before the run" bash -c "grep -qx 0 '$STATE/rc' && test ! -e '$TMP/repo/visual/.out/check/base-deps'"
 
 # ── narrow-prs: the routes step (comment.sh MODE=routes), then the check step with what it wrote ────────────
 cat > "$TMP/bin/gh" <<'GH'
