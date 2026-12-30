@@ -6,6 +6,15 @@ name: 'File length'
 on:
   workflow_call:
     inputs:
+      runner:
+        description: >-
+          Runner label, e.g. a self-hosted label. Defaults to GitHub-hosted. On
+          a PUBLIC consumer a fork PR's code would be checked out on a
+          self-hosted runner: only point a private repo at one. It must be Linux amd64
+          and have `gh`.
+        required: false
+        type: string
+        default: 'ubuntu-latest'
       version:
         description: "filelength release tag to run (e.g. 'v0.4.0'). Pin it in the caller and bump it deliberately."
         required: false
@@ -20,7 +29,7 @@ on:
 jobs:
   file-length:
     name: 'File length'
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read
