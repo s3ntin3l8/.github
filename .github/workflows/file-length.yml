@@ -10,7 +10,7 @@ on:
         description: >-
           Runner label, e.g. a self-hosted label. Defaults to GitHub-hosted. On
           a PUBLIC consumer a fork PR's code would be checked out on a
-          self-hosted runner: only point a private repo at one. It must be Linux x64
+          self-hosted runner: only point a private repo at one. It must be Linux amd64
           and have `gh`.
         required: false
         type: string
@@ -29,7 +29,7 @@ on:
 jobs:
   file-length:
     name: 'File length'
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read
