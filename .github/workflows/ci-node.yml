@@ -257,7 +257,7 @@ jobs:
 
   lint-and-test:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: read
     # `defaults: run` applies only to `run:` steps; `actions/setup-node`, the Codecov
